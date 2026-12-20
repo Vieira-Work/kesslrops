@@ -1,0 +1,126 @@
+import {
+  json2satrec,
+  propagate,
+  twoline2satrec,
+  type OMMJsonObject,
+  type SatRec,
+} from 'satellite.js';
+
+export type Vec3 = [number, number, number];
+
+export interface EciState {
+  positionKm: Vec3;
+  velocityKmS: Vec3;
+}
+
+export interface RadialBoundsKm {
+  perigeeRadiusKm: number;
+  apogeeRadiusKm: number;
+  semiMajorAxisKm: number;
+  eccentricity: number;
+}
+
+export const EARTH_MU_KM3_S2 = 398600.4418;
+export const EARTH_RADIUS_KM = 6378.137;
+export const EARTH_J2 = 1.08262668e-3;
+const SECONDS_PER_DAY = 86400;
+
+export function createSatRecFromOmm(omm: OMMJsonObject): SatRec {
+  return json2satrec(omm);
+}
+
+export function createSatRecFromTle(line1: string, line2: string): SatRec {
+  return twoline2satrec(line1, line2);
+}
+
+function isFiniteVec3(v: Vec3): boolean {
+  return Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
+}
+
+export function propagateSgp4(satrec: SatRec, epochMs: number): EciState | null {
+  if (!Number.isFinite(epochMs)) {
+    return null;
+  }
+
+  const result = propagate(satrec, new Date(epochMs), {
+    communityDecayCheckEnabled: true,
+  });
+
+  if (!result || satrec.error !== 0) {
+    return null;
+  }
+
+  const positionKm: Vec3 = [result.position.x, result.position.y, result.position.z];
+  const velocityKmS: Vec3 = [result.velocity.x, result.velocity.y, result.velocity.z];
+
+  if (!isFiniteVec3(positionKm) || !isFiniteVec3(velocityKmS)) {
+    return null;
+  }
+
+  return { positionKm, velocityKmS };
+}
+
+export function computeRadialBoundsFromElements(
+  meanMotionRevPerDay: number,
+  eccentricity: number,
+): RadialBoundsKm {
+  const meanMotionRadPerSec = (meanMotionRevPerDay * 2 * Math.PI) / SECONDS_PER_DAY;
+  const semiMajorAxisKm = Math.cbrt(
+    EARTH_MU_KM3_S2 / (meanMotionRadPerSec * meanMotionRadPerSec),
+  );
+  return {
+    perigeeRadiusKm: semiMajorAxisKm * (1 - eccentricity),
+    apogeeRadiusKm: semiMajorAxisKm * (1 + eccentricity),
+    semiMajorAxisKm,
+    eccentricity,
+  };
+}
+
+export function computeRadialBoundsFromOmm(
+  omm: Pick<OMMJsonObject, 'MEAN_MOTION' | 'ECCENTRICITY'>,
+): RadialBoundsKm {
+  const meanMotion = Number(omm.MEAN_MOTION);
+  const eccentricity = Number(omm.ECCENTRICITY);
+  return computeRadialBoundsFromElements(meanMotion, eccentricity);
+}
+
+export function computeRadialBoundsFromSatRec(satrec: SatRec): RadialBoundsKm {
+  const meanMotionRadPerSec = satrec.no / 60;
+  const semiMajorAxisKm = Math.cbrt(
+    EARTH_MU_KM3_S2 / (meanMotionRadPerSec * meanMotionRadPerSec),
+  );
+  const eccentricity = satrec.ecco;
+  return {
+    perigeeRadiusKm: semiMajorAxisKm * (1 - eccentricity),
+    apogeeRadiusKm: semiMajorAxisKm * (1 + eccentricity),
+    semiMajorAxisKm,
+    eccentricity,
+  };
+}
+
+export function computeRadialBoundsFromState(state: EciState): RadialBoundsKm {
+  const [rx, ry, rz] = state.positionKm;
+  const [vx, vy, vz] = state.velocityKmS;
+
+  const r = Math.hypot(rx, ry, rz);
+  const v2 = vx * vx + vy * vy + vz * vz;
+
+  const specificEnergy = v2 / 2 - EARTH_MU_KM3_S2 / r;
+  const semiMajorAxisKm = -EARTH_MU_KM3_S2 / (2 * specificEnergy);
+
+  const rv = rx * vx + ry * vy + rz * vz;
+  const coeffR = v2 / EARTH_MU_KM3_S2 - 1 / r;
+  const coeffV = rv / EARTH_MU_KM3_S2;
+
+  const ex = coeffR * rx - coeffV * vx;
+  const ey = coeffR * ry - coeffV * vy;
+  const ez = coeffR * rz - coeffV * vz;
+  const eccentricity = Math.hypot(ex, ey, ez);
+
+  return {
+    perigeeRadiusKm: semiMajorAxisKm * (1 - eccentricity),
+    apogeeRadiusKm: semiMajorAxisKm * (1 + eccentricity),
+    semiMajorAxisKm,
+    eccentricity,
+  };
+}
