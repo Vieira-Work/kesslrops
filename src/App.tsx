@@ -1,4 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  loadCatalogSnapshot,
+  type CatalogObject,
+} from './data/catalogLoader';
+import { GlobeScene } from './scene/GlobeScene';
 import {
   SHELL_PREVIEW_ALERTS,
   type OrbitRegimeFilter,
@@ -9,6 +14,9 @@ import { AlertStrip } from './ui/AlertStrip';
 import { InspectorPanel } from './ui/InspectorPanel';
 import { TimelineBar } from './ui/TimelineBar';
 import { TopBar } from './ui/TopBar';
+import { OrbitWorkerClient } from './workers/orbitClient';
+
+const ISS_NORAD_ID = 25544;
 
 export function App() {
   const [activeFilter, setActiveFilter] = useState<OrbitRegimeFilter>('ALL');
@@ -20,31 +28,189 @@ export function App() {
   const [timeWarp, setTimeWarp] = useState<TimeWarpFactor>(10);
   const [progressHours, setProgressHours] = useState(6.75);
 
+  const [catalogObjects, setCatalogObjects] = useState<CatalogObject[]>([]);
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const [webglUnavailable, setWebglUnavailable] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const sceneRef = useRef<GlobeScene | null>(null);
+  const workerRef = useRef<OrbitWorkerClient | null>(null);
+  const simEpochRef = useRef<number>(Date.now());
+
+  const selectedObject =
+    selectedIndex !== null ? (catalogObjects[selectedIndex] ?? null) : null;
+
+  // Initialize Three.js GlobeScene, Web Worker, and real CelesTrak snapshot
+  useEffect(() => {
+    const container = viewportRef.current;
+    if (!container) {
+      return undefined;
+    }
+
+    let cancelled = false;
+    const globe = new GlobeScene({
+      container,
+      onSelectIndex: (idx) => {
+        setSelectedIndex(idx);
+      },
+    });
+    sceneRef.current = globe;
+
+    if (!globe.isWebGLAvailable()) {
+      setWebglUnavailable(true);
+    }
+
+    const client = new OrbitWorkerClient();
+    workerRef.current = client;
+
+    let intervalId: number | null = null;
+    let inFlight = false;
+
+    const propagateTick = async () => {
+      if (cancelled || inFlight) {
+        return;
+      }
+      inFlight = true;
+      try {
+        const epochMs = Date.now();
+        simEpochRef.current = epochMs;
+        globe.setEpochMs(epochMs);
+        const res = await client.propagateSnapshot(epochMs);
+        if (!cancelled) {
+          globe.updatePositions(res.positions);
+        }
+      } catch {
+        // Ignore transient worker errors on teardown
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void (async () => {
+      try {
+        const snapshot = await loadCatalogSnapshot();
+        if (cancelled) {
+          return;
+        }
+        setCatalogObjects(snapshot.objects);
+
+        globe.setCatalogMetadata(
+          snapshot.objects.map((obj) => ({
+            id: String(obj.noradId),
+            name: obj.name,
+            orbitRegime: obj.orbitRegime,
+          })),
+        );
+
+        await client.initCatalog(snapshot.objects.map((obj) => obj.omm));
+        if (cancelled) {
+          return;
+        }
+
+        // Pre-select ISS (25544) on load
+        const issIdx = snapshot.objects.findIndex((obj) => obj.noradId === ISS_NORAD_ID);
+        if (issIdx >= 0) {
+          setSelectedIndex(issIdx);
+        }
+
+        await propagateTick();
+        if (!cancelled) {
+          intervalId = window.setInterval(() => {
+            void propagateTick();
+          }, 1000);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setCatalogError(
+            error instanceof Error ? error.message : 'Failed to load orbital catalog',
+          );
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+      }
+      client.dispose();
+      workerRef.current = null;
+      globe.dispose();
+      sceneRef.current = null;
+    };
+  }, []);
+
+  // Sync TopBar orbit filter to SatelliteCloud
+  useEffect(() => {
+    sceneRef.current?.setOrbitFilter(activeFilter);
+  }, [activeFilter]);
+
+  // Sync selected satellite highlight, 3D orbit line, and ground track
+  useEffect(() => {
+    const globe = sceneRef.current;
+    const client = workerRef.current;
+    if (!globe) {
+      return undefined;
+    }
+
+    globe.setSelectedIndex(selectedIndex);
+
+    if (selectedIndex === null || !selectedObject || !client) {
+      globe.clearOrbitPath();
+      return undefined;
+    }
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const orbit = await client.getOrbitPath({
+          objectId: String(selectedObject.noradId),
+          epochMs: simEpochRef.current,
+          durationMinutes: Math.min(Math.max(selectedObject.periodMinutes, 90), 360),
+          stepSeconds: 45,
+        });
+        if (!cancelled) {
+          globe.setOrbitPath(orbit.orbitScene, orbit.groundTrack);
+        }
+      } catch {
+        // Ignore if selection changed or worker disposed
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedIndex, selectedObject]);
+
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#070B14] text-slate-100">
-      {/* 3D Globe Viewport Container (Three.js mounts here in T5) */}
+      {/* 3D Globe Viewport Canvas */}
       <main
         id="globe-viewport"
         aria-label="3D orbital globe viewport"
-        className="absolute inset-0 flex items-center justify-center bg-[radial-gradient(circle_at_center,_rgba(14,165,233,0.12)_0%,_rgba(7,11,20,0.96)_58%,_#070B14_100%)]"
+        className="absolute inset-0 bg-[#070B14]"
       >
-        <div className="pointer-events-none relative flex h-[440px] w-[440px] items-center justify-center">
-          <div className="absolute inset-0 rounded-full border border-cyan-400/15" />
-          <div className="absolute inset-8 rounded-full border border-dashed border-cyan-400/20" />
-          <div className="absolute inset-20 rounded-full border border-sky-400/25 bg-slate-950/60 shadow-[0_0_80px_rgba(14,165,233,0.18)]" />
-          <div className="absolute h-px w-[520px] bg-gradient-to-r from-transparent via-cyan-400/20 to-transparent" />
-          <div className="absolute h-[520px] w-px bg-gradient-to-b from-transparent via-cyan-400/20 to-transparent" />
-          <div className="relative z-10 text-center">
-            <p className="font-mono-tabular text-[11px] tracking-[0.22em] text-cyan-300/80 uppercase">
-              3D Globe Viewport · {activeFilter}
-            </p>
-            <p className="mt-1 text-xs text-slate-400">
-              {conflictArmed
-                ? 'Conflict Scenario armed — synthetic conjunction activates in T6'
-                : 'Three.js orbital canvas mounts here in T5'}
-            </p>
+        <div ref={viewportRef} className="h-full w-full" />
+
+        {webglUnavailable && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#070B14]/90 p-6 text-center">
+            <div className="hud-panel max-w-md rounded-2xl p-5">
+              <p className="font-mono-tabular text-xs font-semibold tracking-[0.18em] text-amber-300 uppercase">
+                WebGL Unavailable
+              </p>
+              <p className="mt-2 text-xs text-slate-300">
+                3D orbital rendering requires WebGL. Catalog telemetry and HUD panels remain active.
+              </p>
+            </div>
           </div>
-        </div>
+        )}
+
+        {catalogError && (
+          <div className="pointer-events-none absolute bottom-20 left-1/2 -translate-x-1/2 rounded-lg border border-rose-500/40 bg-rose-950/80 px-3 py-1.5 text-xs text-rose-200">
+            {catalogError}
+          </div>
+        )}
       </main>
 
       {/* Translucent ATC HUD Overlay */}
@@ -61,7 +227,10 @@ export function App() {
             selectedId={selectedAlert.id}
             onSelect={setSelectedAlert}
           />
-          <InspectorPanel selectedAlert={selectedAlert} />
+          <InspectorPanel
+            selectedAlert={selectedAlert}
+            selectedObject={selectedObject}
+          />
         </div>
 
         <TimelineBar

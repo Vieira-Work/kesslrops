@@ -1,11 +1,16 @@
 import { useState } from 'react';
+import type { CatalogObject } from '../data/catalogLoader';
 import type { PreviewConjunctionItem } from '../state/shellConstants';
 
 interface InspectorPanelProps {
   selectedAlert: PreviewConjunctionItem;
+  selectedObject?: CatalogObject | null;
 }
 
-export function InspectorPanel({ selectedAlert }: InspectorPanelProps) {
+export function InspectorPanel({
+  selectedAlert,
+  selectedObject,
+}: InspectorPanelProps) {
   const [prograde, setPrograde] = useState(0.42);
   const [radial, setRadial] = useState(0.0);
   const [normal, setNormal] = useState(0.1);
@@ -33,15 +38,32 @@ export function InspectorPanel({ selectedAlert }: InspectorPanelProps) {
       </div>
 
       <div className="rounded-xl border border-slate-700/60 bg-slate-950/65 p-3">
-        <p className="text-xs font-semibold text-slate-100">
-          {selectedAlert.primaryName} · LEO 418 km
-        </p>
-        <p className="font-mono-tabular mt-1 text-[11px] text-slate-400">
-          Inclination: 51.64° · Alt: 418.2 km
-        </p>
-        <p className="font-mono-tabular text-[11px] text-slate-400">
-          RTN Burn Preview (Shell)
-        </p>
+        {selectedObject ? (
+          <>
+            <p className="text-xs font-semibold text-slate-100">
+              {selectedObject.name} · {selectedObject.orbitRegime}
+            </p>
+            <p className="font-mono-tabular mt-1 text-[11px] text-slate-400">
+              NORAD {selectedObject.noradId} · Inc: {selectedObject.inclinationDeg.toFixed(2)}°
+            </p>
+            <p className="font-mono-tabular text-[11px] text-slate-400">
+              Alt: {selectedObject.perigeeKm.toFixed(0)}–{selectedObject.apogeeKm.toFixed(0)} km ·{' '}
+              {selectedObject.periodMinutes.toFixed(1)} min
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="text-xs font-semibold text-slate-100">
+              {selectedAlert.primaryName} · LEO 418 km
+            </p>
+            <p className="font-mono-tabular mt-1 text-[11px] text-slate-400">
+              Inclination: 51.64° · Alt: 418.2 km
+            </p>
+            <p className="font-mono-tabular text-[11px] text-slate-400">
+              RTN Burn Preview (Shell)
+            </p>
+          </>
+        )}
       </div>
 
       <div className="flex flex-col gap-3">
