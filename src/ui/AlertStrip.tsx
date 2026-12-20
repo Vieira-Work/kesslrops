@@ -1,6 +1,12 @@
 import type { AlertSeverity as AstroSeverity, ConjunctionAlert } from '../astro/conjunction';
 import { getAlertKey } from '../state/shellConstants';
 
+export interface AlertCamOverride {
+  alertKey: string;
+  newMissDistanceKm: number;
+  newSeverity: AstroSeverity;
+}
+
 interface AlertStripProps {
   alerts: readonly ConjunctionAlert[];
   selectedAlertKey: string | null;
@@ -8,6 +14,8 @@ interface AlertStripProps {
   stcaLoading: boolean;
   stcaComputeMs: number | null;
   searchQuery: string;
+  prioritySecondaryId?: string;
+  camOverride?: AlertCamOverride | null;
   onSearchChange: (query: string) => void;
   onSelectAlert: (alert: ConjunctionAlert) => void;
 }
@@ -64,17 +72,27 @@ export function AlertStrip({
   stcaLoading,
   stcaComputeMs,
   searchQuery,
+  prioritySecondaryId,
+  camOverride,
   onSearchChange,
   onSelectAlert,
 }: AlertStripProps) {
   const q = searchQuery.trim().toLowerCase();
   const filtered = [...alerts]
-    .sort(
-      (a, b) =>
+    .sort((a, b) => {
+      if (prioritySecondaryId) {
+        const aPrio = a.secondaryId === prioritySecondaryId ? 0 : 1;
+        const bPrio = b.secondaryId === prioritySecondaryId ? 0 : 1;
+        if (aPrio !== bPrio) {
+          return aPrio - bPrio;
+        }
+      }
+      return (
         SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] ||
         a.missDistanceKm - b.missDistanceKm ||
-        a.tcaMs - b.tcaMs,
-    )
+        a.tcaMs - b.tcaMs
+      );
+    })
     .filter((item) => {
       if (!q) {
         return true;
@@ -123,10 +141,13 @@ export function AlertStrip({
           </div>
         ) : (
           filtered.slice(0, 25).map((item) => {
-            const label = SEVERITY_LABEL[item.severity];
-            const style = SEVERITY_STYLES[label];
             const key = getAlertKey(item);
             const isSelected = key === selectedAlertKey;
+            const override = camOverride && camOverride.alertKey === key ? camOverride : null;
+            const effectiveSeverity = override ? override.newSeverity : item.severity;
+            const effectiveDistKm = override ? override.newMissDistanceKm : item.missDistanceKm;
+            const label = SEVERITY_LABEL[effectiveSeverity];
+            const style = SEVERITY_STYLES[label];
             return (
               <button
                 key={key}
@@ -138,11 +159,18 @@ export function AlertStrip({
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <span
-                      className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-semibold tracking-wider ${style.badge}`}
-                    >
-                      {label}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-semibold tracking-wider ${style.badge}`}
+                      >
+                        {label}
+                      </span>
+                      {override && (
+                        <span className="rounded border border-emerald-400/40 bg-emerald-500/15 px-1 py-0.5 text-[9px] font-semibold tracking-wider text-emerald-300">
+                          CAM
+                        </span>
+                      )}
+                    </div>
                     <p className="mt-1.5 truncate text-xs font-semibold text-slate-100">
                       {item.primaryName} vs
                     </p>
@@ -153,9 +181,9 @@ export function AlertStrip({
                   <span
                     className={`font-mono-tabular shrink-0 text-base font-bold ${style.distance}`}
                   >
-                    {item.missDistanceKm < 10
-                      ? item.missDistanceKm.toFixed(2)
-                      : item.missDistanceKm.toFixed(1)}{' '}
+                    {effectiveDistKm < 10
+                      ? effectiveDistKm.toFixed(2)
+                      : effectiveDistKm.toFixed(1)}{' '}
                     km
                   </span>
                 </div>

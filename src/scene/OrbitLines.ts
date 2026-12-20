@@ -160,11 +160,22 @@ export class OrbitLines {
     this.clearCamTrajectory();
 
     if (trajectoryScene && trajectoryScene.length >= 6) {
-      const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', new THREE.BufferAttribute(trajectoryScene, 3));
-      this.camLine = new THREE.Line(geometry, this.camMaterial);
-      this.camLine.computeLineDistances();
-      this.group.add(this.camLine);
+      const validCoords: number[] = [];
+      for (let i = 0; i + 2 < trajectoryScene.length; i += 3) {
+        const x = trajectoryScene[i]!;
+        const y = trajectoryScene[i + 1]!;
+        const z = trajectoryScene[i + 2]!;
+        if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+          validCoords.push(x, y, z);
+        }
+      }
+      if (validCoords.length >= 6) {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(validCoords, 3));
+        this.camLine = new THREE.Line(geometry, this.camMaterial);
+        this.camLine.computeLineDistances();
+        this.group.add(this.camLine);
+      }
     }
 
     if (tcaPositionScene !== undefined) {

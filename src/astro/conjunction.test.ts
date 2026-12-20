@@ -132,4 +132,57 @@ describe('conjunction (3-stage STCA + CAM clearance)', () => {
     expect(postCamEval.missDistanceKm).toBeGreaterThan(25);
     expect(postCamEval.severity).toBe('green');
   });
+
+  it('filters docked/formation pairs with near-zero relative speed (< 0.05 km/s at < 2 km)', async () => {
+    const snapshotPath = path.resolve(process.cwd(), 'public', 'data', 'gp-snapshot.json');
+    const snapshot = parseCatalogSnapshot(JSON.parse(await readFile(snapshotPath, 'utf8')));
+    const issEntry = snapshot.objects.find((obj) => obj.noradId === 25544)!;
+    const issSatRec = createSatRecFromOmm(issEntry.omm);
+
+    const t0 = Date.parse(snapshot.fetchedAt);
+    const issObj: ConjunctionObject = {
+      id: '25544',
+      name: issEntry.name,
+      radialBoundsKm: computeRadialBoundsFromOmm(issEntry.omm),
+      propagateAt: (epochMs) => propagateSgp4(issSatRec, epochMs),
+    };
+
+    // Simulated docked module flying 50 meters away with ~0.001 km/s relative speed
+    const dockedObj: ConjunctionObject = {
+      id: 'DOCKED-MOD',
+      name: 'ISS (NAUKA)',
+      radialBoundsKm: computeRadialBoundsFromOmm(issEntry.omm),
+      propagateAt: (epochMs) => {
+        const s = propagateSgp4(issSatRec, epochMs);
+        if (!s) {
+          return null;
+        }
+        return {
+          positionKm: [s.positionKm[0] + 0.05, s.positionKm[1], s.positionKm[2]],
+          velocityKmS: [s.velocityKmS[0] + 0.001, s.velocityKmS[1], s.velocityKmS[2]],
+        };
+      },
+    };
+
+    const filtered = screenConjunctions([issObj, dockedObj], {
+      startEpochMs: t0,
+      horizonHours: 1,
+      stepSeconds: 30,
+      mode: 'target',
+      targetId: '25544',
+    });
+    expect(filtered.alerts).toHaveLength(0);
+
+    const unfiltered = screenConjunctions([issObj, dockedObj], {
+      startEpochMs: t0,
+      horizonHours: 1,
+      stepSeconds: 30,
+      mode: 'target',
+      targetId: '25544',
+      filterDockedPairs: false,
+    });
+    expect(unfiltered.alerts.length).toBeGreaterThanOrEqual(1);
+    expect(unfiltered.alerts[0]!.secondaryId).toBe('DOCKED-MOD');
+    expect(unfiltered.alerts[0]!.relativeSpeedKmS).toBeLessThan(0.05);
+  });
 });

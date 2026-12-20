@@ -50,6 +50,8 @@ export interface StcaOptions {
   thresholdsKm?: StcaThresholdsKm;
   radialMarginKm?: number;
   maxAlerts?: number;
+  /** Ignore docked / co-orbiting formation pairs (missDistance < 2 km and relSpeed < 0.05 km/s). Default: true */
+  filterDockedPairs?: boolean;
 }
 
 export interface StcaResult {
@@ -71,6 +73,8 @@ const DEFAULT_HORIZON_HOURS = 24;
 const DEFAULT_STEP_SECONDS = 30;
 const DEFAULT_CELL_SIZE_KM = 250;
 const DEFAULT_RADIAL_MARGIN_KM = 50;
+const DOCKED_MAX_DISTANCE_KM = 2;
+const DOCKED_MAX_REL_SPEED_KM_S = 0.05;
 const GOLDEN_RATIO_CONJUGATE = (Math.sqrt(5) - 1) / 2;
 
 export function classifyConjunctionSeverity(
@@ -205,6 +209,7 @@ export function screenConjunctions(
     thresholdsKm = DEFAULT_THRESHOLDS_KM,
     radialMarginKm = DEFAULT_RADIAL_MARGIN_KM,
     maxAlerts = 100,
+    filterDockedPairs = true,
   } = options;
 
   if (objects.length < 2) {
@@ -469,6 +474,14 @@ export function screenConjunctions(
       200,
     );
     if (!refined) {
+      continue;
+    }
+
+    if (
+      filterDockedPairs &&
+      refined.missDistanceKm < DOCKED_MAX_DISTANCE_KM &&
+      refined.relativeSpeedKmS < DOCKED_MAX_REL_SPEED_KM_S
+    ) {
       continue;
     }
 

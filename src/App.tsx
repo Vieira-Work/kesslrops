@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ConjunctionAlert } from './astro/conjunction';
 import { ecefToSceneNormalized, eciToEcef } from './astro/coordinates';
+import type { Vec3 } from './astro/sgp4';
 import {
   loadCatalogSnapshot,
   type CatalogObject,
@@ -20,13 +21,37 @@ import {
   type TimeWarpFactor,
 } from './state/shellConstants';
 import { AlertStrip } from './ui/AlertStrip';
-import { InspectorPanel } from './ui/InspectorPanel';
+import {
+  InspectorPanel,
+  type BurnTimingOption,
+  type CamSimulationSummary,
+} from './ui/InspectorPanel';
 import { TimelineBar } from './ui/TimelineBar';
 import { TopBar } from './ui/TopBar';
 import { OrbitWorkerClient } from './workers/orbitClient';
 
 const HORIZON_HOURS = 24;
 const HORIZON_MS = HORIZON_HOURS * 3600 * 1000;
+const DEFAULT_CAM_DV_RTN: Vec3 = [0, 3.5, 0];
+
+function computeBurnEpochMs(
+  alert: ConjunctionAlert,
+  timing: BurnTimingOption,
+  simEpochMs: number,
+  baseEpochMs: number,
+): number {
+  if (timing === 't-30m') {
+    return alert.tcaMs - 30 * 60 * 1000;
+  }
+  if (timing === 't-15m') {
+    return alert.tcaMs - 15 * 60 * 1000;
+  }
+  // 'now': use live simEpochMs if still at least 1 minute before TCA, otherwise fall back to T-45m/baseEpoch
+  if (simEpochMs < alert.tcaMs - 60 * 1000) {
+    return simEpochMs;
+  }
+  return Math.max(baseEpochMs, alert.tcaMs - 45 * 60 * 1000);
+}
 
 function buildCloudMetadata(
   objects: readonly CatalogObject[],
@@ -65,6 +90,13 @@ export function App() {
   const [stcaLoading, setStcaLoading] = useState(false);
   const [stcaComputeMs, setStcaComputeMs] = useState<number | null>(null);
 
+  const [dvRtnMps, setDvRtnMps] = useState<Vec3>(DEFAULT_CAM_DV_RTN);
+  const [burnTiming, setBurnTiming] = useState<BurnTimingOption>('now');
+  const [camActive, setCamActive] = useState(false);
+  const [camLoading, setCamLoading] = useState(false);
+  const [camResult, setCamResult] = useState<CamSimulationSummary | null>(null);
+  const [camError, setCamError] = useState<string | null>(null);
+
   const [webglUnavailable, setWebglUnavailable] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
 
@@ -78,6 +110,8 @@ export function App() {
   const isPlayingRef = useRef<boolean>(isPlaying);
   const timeWarpRef = useRef<TimeWarpFactor>(timeWarp);
   const stcaRunSeqRef = useRef<number>(0);
+  const camRunSeqRef = useRef<number>(0);
+  const skipNextCamDebounceRef = useRef<boolean>(false);
 
   isPlayingRef.current = isPlaying;
   timeWarpRef.current = timeWarp;
@@ -363,6 +397,111 @@ export function App() {
     };
   }, [selectedAlert]);
 
+  const clearCamState = useCallback((resetInputs: boolean = false) => {
+    camRunSeqRef.current += 1;
+    setCamActive(false);
+    setCamLoading(false);
+    setCamResult(null);
+    setCamError(null);
+    if (resetInputs) {
+      setDvRtnMps(DEFAULT_CAM_DV_RTN);
+      setBurnTiming('now');
+    }
+    sceneRef.current?.setCamTrajectory(null);
+  }, []);
+
+  const executeCamSimulation = useCallback(
+    async (
+      alert: ConjunctionAlert,
+      dv: Vec3,
+      timing: BurnTimingOption,
+    ) => {
+      const client = workerRef.current;
+      const globe = sceneRef.current;
+      if (!client || !globe || !catalogReadyRef.current) {
+        return;
+      }
+
+      const seq = camRunSeqRef.current + 1;
+      camRunSeqRef.current = seq;
+      setCamLoading(true);
+      setCamError(null);
+
+      try {
+        const burnEpochMs = computeBurnEpochMs(
+          alert,
+          timing,
+          simEpochRef.current,
+          baseEpochRef.current,
+        );
+        const leadHours = Math.max(0.25, (alert.tcaMs - burnEpochMs) / 3_600_000);
+        const horizonHours = Math.max(1.8, Math.min(24, leadHours + 1.0));
+
+        const res = await client.simulateCam({
+          targetId: alert.primaryId,
+          secondaryId: alert.secondaryId,
+          burnEpochMs,
+          dvRtnMps: dv,
+          horizonHours,
+          stepSeconds: 15,
+          thresholdsKm: { red: 5, amber: 25 },
+        });
+        if (camRunSeqRef.current !== seq) {
+          return;
+        }
+        setCamResult({
+          newMissDistanceKm: res.newMissDistanceKm,
+          newTcaMs: res.newTcaMs,
+          newSeverity: res.newSeverity,
+          computeMs: res.computeMs,
+        });
+        globe.setCamTrajectory(res.trajectoryScene);
+      } catch (error) {
+        if (camRunSeqRef.current === seq) {
+          setCamError(
+            error instanceof Error ? error.message : 'CAM simulation failed',
+          );
+          globe.setCamTrajectory(null);
+        }
+      } finally {
+        if (camRunSeqRef.current === seq) {
+          setCamLoading(false);
+        }
+      }
+    },
+    [],
+  );
+
+  // Live debounced recalculation when CAM is already active and user drags RTN sliders or changes burn timing
+  useEffect(() => {
+    if (!camActive || !selectedAlert) {
+      return undefined;
+    }
+    if (skipNextCamDebounceRef.current) {
+      skipNextCamDebounceRef.current = false;
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      void executeCamSimulation(selectedAlert, dvRtnMps, burnTiming);
+    }, 120);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [camActive, selectedAlert, dvRtnMps, burnTiming, executeCamSimulation]);
+
+  const handleSimulateCam = useCallback(() => {
+    if (!selectedAlert) {
+      return;
+    }
+    skipNextCamDebounceRef.current = !camActive;
+    setCamActive(true);
+    void executeCamSimulation(selectedAlert, dvRtnMps, burnTiming);
+  }, [camActive, selectedAlert, dvRtnMps, burnTiming, executeCamSimulation]);
+
+  const handleResetCam = useCallback(() => {
+    clearCamState(true);
+  }, [clearCamState]);
+
   const handleProgressChange = useCallback((hours: number) => {
     const clamped = Math.min(HORIZON_HOURS, Math.max(0, hours));
     const nextEpoch = baseEpochRef.current + clamped * 3600 * 1000;
@@ -370,15 +509,19 @@ export function App() {
     setSimEpochMs(nextEpoch);
   }, []);
 
-  const handleSelectAlert = useCallback((alert: ConjunctionAlert) => {
-    setSelectedAlert(alert);
-    const primaryIdx = catalogObjectsRef.current.findIndex(
-      (obj) => String(obj.noradId) === alert.primaryId,
-    );
-    if (primaryIdx >= 0) {
-      setSelectedIndex(primaryIdx);
-    }
-  }, []);
+  const handleSelectAlert = useCallback(
+    (alert: ConjunctionAlert) => {
+      clearCamState(false);
+      setSelectedAlert(alert);
+      const primaryIdx = catalogObjectsRef.current.findIndex(
+        (obj) => String(obj.noradId) === alert.primaryId,
+      );
+      if (primaryIdx >= 0) {
+        setSelectedIndex(primaryIdx);
+      }
+    },
+    [clearCamState],
+  );
 
   const handleConflictScenarioToggle = useCallback(async () => {
     const client = workerRef.current;
@@ -388,6 +531,7 @@ export function App() {
     }
 
     if (conflictArmed) {
+      clearCamState(true);
       setConflictArmed(false);
       setSelectedAlert(null);
       globe.setSecondaryOrbit(null);
@@ -405,6 +549,7 @@ export function App() {
       return;
     }
 
+    clearCamState(true);
     const t0 = Date.now();
     baseEpochRef.current = t0;
     simEpochRef.current = t0;
@@ -425,7 +570,7 @@ export function App() {
     globe.updatePositions(snap.positions);
 
     await runStcaScreening(t0, 'target', CONFLICT_PRIMARY_ID, true);
-  }, [conflictArmed, runStcaScreening]);
+  }, [clearCamState, conflictArmed, runStcaScreening]);
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#070B14] text-slate-100">
@@ -477,12 +622,32 @@ export function App() {
             stcaLoading={stcaLoading}
             stcaComputeMs={stcaComputeMs}
             searchQuery={searchQuery}
+            prioritySecondaryId={conflictArmed ? CONFLICT_DEBRIS_ID : undefined}
+            camOverride={
+              selectedAlert && camResult
+                ? {
+                    alertKey: getAlertKey(selectedAlert),
+                    newMissDistanceKm: camResult.newMissDistanceKm,
+                    newSeverity: camResult.newSeverity,
+                  }
+                : null
+            }
             onSearchChange={setSearchQuery}
             onSelectAlert={handleSelectAlert}
           />
           <InspectorPanel
             selectedAlert={selectedAlert}
             selectedObject={selectedObject}
+            dvRtnMps={dvRtnMps}
+            burnTiming={burnTiming}
+            camActive={camActive}
+            camLoading={camLoading}
+            camResult={camResult}
+            camError={camError}
+            onChangeDv={setDvRtnMps}
+            onChangeBurnTiming={setBurnTiming}
+            onSimulateCam={handleSimulateCam}
+            onResetCam={handleResetCam}
           />
         </div>
 
