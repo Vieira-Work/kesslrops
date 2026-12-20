@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "catalog:fetch": "node scripts/fetch-celestrak.mjs"
   },
   "dependencies": {
     "react": "^19.1.0",

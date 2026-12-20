@@ -5,6 +5,15 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   base: process.env.VITE_BASE_PATH ?? '/',
   plugins: [react(), tailwindcss()],
+  server: {
+    proxy: {
+      '/celestrak': {
+        target: 'https://celestrak.org',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/celestrak/, ''),
+      },
+    },
+  },
   test: {
     globals: true,
     environment: 'node',
