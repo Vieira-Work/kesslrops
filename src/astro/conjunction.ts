@@ -14,6 +14,17 @@ export interface ConjunctionObject {
   name: string;
   radialBoundsKm: RadialBoundsKm;
   propagateAt: (epochMs: number) => EciState | null;
+  /** Optional zero-allocation batch propagator into SoA Float64Arrays */
+  propagateAtInto?: (
+    epochMs: number,
+    posX: Float64Array,
+    posY: Float64Array,
+    posZ: Float64Array,
+    velX: Float64Array,
+    velY: Float64Array,
+    velZ: Float64Array,
+    index: number,
+  ) => boolean;
 }
 
 export interface ConjunctionAlert {
@@ -150,8 +161,28 @@ export function refineTcaGoldenSection(
   };
 }
 
-function cellKey(cx: number, cy: number, cz: number): string {
-  return `${cx},${cy},${cz}`;
+const CELL_BIAS = 32768;
+const CELL_STRIDE = 65536;
+
+// 13 forward neighbor offsets (half of 26 neighbors) so each cell pair is visited once in all-on-all mode
+const HALF_NEIGHBOR_OFFSETS: readonly [number, number, number][] = [
+  [1, 0, 0],
+  [-1, 1, 0],
+  [0, 1, 0],
+  [1, 1, 0],
+  [-1, -1, 1],
+  [0, -1, 1],
+  [1, -1, 1],
+  [-1, 0, 1],
+  [0, 0, 1],
+  [1, 0, 1],
+  [-1, 1, 1],
+  [0, 1, 1],
+  [1, 1, 1],
+];
+
+function cellKeyNumeric(cx: number, cy: number, cz: number): number {
+  return ((cx + CELL_BIAS) * CELL_STRIDE + (cy + CELL_BIAS)) * CELL_STRIDE + (cz + CELL_BIAS);
 }
 
 /**
@@ -229,101 +260,181 @@ export function screenConjunctions(
   const stepMs = stepSeconds * 1000;
   const endEpochMs = startEpochMs + horizonHours * 3600 * 1000;
   const totalSteps = Math.max(1, Math.ceil((endEpochMs - startEpochMs) / stepMs));
-  const candidateRadiusKm = Math.max(thresholdsKm.amber * 4, stepSeconds * 9);
+  // Max relative speed in LEO is ~15.5 km/s; half-step separation is <= ~8 * stepSeconds km
+  const candidateRadiusKm = Math.max(thresholdsKm.amber * 4, stepSeconds * 8);
+  const candidateRadiusSq = candidateRadiusKm * candidateRadiusKm;
+  // Linear CPA pre-filter threshold before Golden-Section refinement
+  const cpaFilterKm = Math.max(thresholdsKm.amber * 1.6, 40);
+  const cpaFilterSq = cpaFilterKm * cpaFilterKm;
+  const halfStepWindowSec = stepSeconds * 0.6;
+  // Guarantee 27-cell neighborhood invariant even for custom stepSeconds > 30s
+  const effectiveCellSizeKm = Math.max(cellSizeKm, candidateRadiusKm);
+  const invCellSize = 1 / effectiveCellSizeKm;
 
-  // Track best candidate epoch per pair (key = "i:j" with i < j)
+  // Track best candidate epoch per pair (key = i * N + j with i < j)
+  const objectCount = objects.length;
   const bestCandidateByPair = new Map<
-    string,
-    { i: number; j: number; epochMs: number; approxDistKm: number }
+    number,
+    { i: number; j: number; epochMs: number; approxDistSq: number }
   >();
 
   let spatialHashChecks = 0;
-  const positions = new Map<number, Vec3>();
-  const grid = new Map<string, number[]>();
+  const posX = new Float64Array(objectCount);
+  const posY = new Float64Array(objectCount);
+  const posZ = new Float64Array(objectCount);
+  const velX = new Float64Array(objectCount);
+  const velY = new Float64Array(objectCount);
+  const velZ = new Float64Array(objectCount);
+  const perigeeArr = new Float64Array(objectCount);
+  const apogeeArr = new Float64Array(objectCount);
+  for (let i = 0; i < objectCount; i += 1) {
+    perigeeArr[i] = objects[i]!.radialBoundsKm.perigeeRadiusKm;
+    apogeeArr[i] = objects[i]!.radialBoundsKm.apogeeRadiusKm;
+  }
+
+  const validMask = new Uint8Array(objectCount);
+  const grid = new Map<number, { cx: number; cy: number; cz: number; indices: number[] }>();
+
+  const checkPair = (idxA: number, idxB: number, epochMs: number): void => {
+    const maxPerigee = perigeeArr[idxA]! > perigeeArr[idxB]! ? perigeeArr[idxA]! : perigeeArr[idxB]!;
+    const minApogee = apogeeArr[idxA]! < apogeeArr[idxB]! ? apogeeArr[idxA]! : apogeeArr[idxB]!;
+    if (maxPerigee > minApogee + radialMarginKm) {
+      return;
+    }
+
+    spatialHashChecks += 1;
+    const rx = posX[idxA]! - posX[idxB]!;
+    const ry = posY[idxA]! - posY[idxB]!;
+    const rz = posZ[idxA]! - posZ[idxB]!;
+    const distSq = rx * rx + ry * ry + rz * rz;
+    if (distSq > candidateRadiusSq) {
+      return;
+    }
+
+    // Linear closest-approach estimate inside [-0.6*dt, +0.6*dt]
+    const rvx = velX[idxA]! - velX[idxB]!;
+    const rvy = velY[idxA]! - velY[idxB]!;
+    const rvz = velZ[idxA]! - velZ[idxB]!;
+    const rvSq = rvx * rvx + rvy * rvy + rvz * rvz;
+    let tCpa = 0;
+    if (rvSq > 1e-12) {
+      tCpa = -(rx * rvx + ry * rvy + rz * rvz) / rvSq;
+      if (tCpa < -halfStepWindowSec) tCpa = -halfStepWindowSec;
+      else if (tCpa > halfStepWindowSec) tCpa = halfStepWindowSec;
+    }
+    const cxRel = rx + rvx * tCpa;
+    const cyRel = ry + rvy * tCpa;
+    const czRel = rz + rvz * tCpa;
+    const cpaDistSq = cxRel * cxRel + cyRel * cyRel + czRel * czRel;
+
+    if (cpaDistSq <= cpaFilterSq) {
+      const primaryIdx = mode === 'target' ? targetIndex : idxA < idxB ? idxA : idxB;
+      const secondaryIdx = mode === 'target' ? idxB : idxA < idxB ? idxB : idxA;
+      const pairKey = primaryIdx * objectCount + secondaryIdx;
+      const existing = bestCandidateByPair.get(pairKey);
+      if (!existing || cpaDistSq < existing.approxDistSq) {
+        bestCandidateByPair.set(pairKey, {
+          i: primaryIdx,
+          j: secondaryIdx,
+          epochMs: epochMs + tCpa * 1000,
+          approxDistSq: cpaDistSq,
+        });
+      }
+    }
+  };
 
   for (let step = 0; step <= totalSteps; step += 1) {
     const epochMs = Math.min(startEpochMs + step * stepMs, endEpochMs);
-    positions.clear();
+    validMask.fill(0);
     grid.clear();
 
-    for (const idx of eligibleIndices) {
-      const state = objects[idx]!.propagateAt(epochMs);
-      if (!state) {
+    for (let e = 0; e < eligibleIndices.length; e += 1) {
+      const idx = eligibleIndices[e]!;
+      const obj = objects[idx]!;
+      let ok = false;
+      if (obj.propagateAtInto) {
+        ok = obj.propagateAtInto(epochMs, posX, posY, posZ, velX, velY, velZ, idx);
+      } else {
+        const state = obj.propagateAt(epochMs);
+        if (state) {
+          posX[idx] = state.positionKm[0];
+          posY[idx] = state.positionKm[1];
+          posZ[idx] = state.positionKm[2];
+          velX[idx] = state.velocityKmS[0];
+          velY[idx] = state.velocityKmS[1];
+          velZ[idx] = state.velocityKmS[2];
+          ok = true;
+        }
+      }
+      if (!ok) {
         continue;
       }
-      const pos = state.positionKm;
-      positions.set(idx, pos);
+      validMask[idx] = 1;
 
-      const cx = Math.floor(pos[0] / cellSizeKm);
-      const cy = Math.floor(pos[1] / cellSizeKm);
-      const cz = Math.floor(pos[2] / cellSizeKm);
-      const key = cellKey(cx, cy, cz);
+      const cx = Math.floor(posX[idx]! * invCellSize);
+      const cy = Math.floor(posY[idx]! * invCellSize);
+      const cz = Math.floor(posZ[idx]! * invCellSize);
+      const key = cellKeyNumeric(cx, cy, cz);
       const bucket = grid.get(key);
       if (bucket) {
-        bucket.push(idx);
+        bucket.indices.push(idx);
       } else {
-        grid.set(key, [idx]);
+        grid.set(key, { cx, cy, cz, indices: [idx] });
       }
     }
 
-    // Stage 2: Spatial Hashing 3D (check same cell + 26 neighbors)
-    const queryIndices = mode === 'target' ? [targetIndex] : eligibleIndices;
-
-    for (const idxA of queryIndices) {
-      const posA = positions.get(idxA);
-      if (!posA) {
+    // Stage 2: Spatial Hashing 3D
+    if (mode === 'target') {
+      if (validMask[targetIndex] === 0) {
         continue;
       }
-      const objA = objects[idxA]!;
-      const cx = Math.floor(posA[0] / cellSizeKm);
-      const cy = Math.floor(posA[1] / cellSizeKm);
-      const cz = Math.floor(posA[2] / cellSizeKm);
-
+      const cx = Math.floor(posX[targetIndex]! * invCellSize);
+      const cy = Math.floor(posY[targetIndex]! * invCellSize);
+      const cz = Math.floor(posZ[targetIndex]! * invCellSize);
       for (let dx = -1; dx <= 1; dx += 1) {
         for (let dy = -1; dy <= 1; dy += 1) {
           for (let dz = -1; dz <= 1; dz += 1) {
-            const neighbors = grid.get(cellKey(cx + dx, cy + dy, cz + dz));
-            if (!neighbors) {
+            const bucket = grid.get(cellKeyNumeric(cx + dx, cy + dy, cz + dz));
+            if (!bucket) {
               continue;
             }
-            for (const idxB of neighbors) {
-              if (idxB === idxA) {
-                continue;
+            const indices = bucket.indices;
+            for (let n = 0; n < indices.length; n += 1) {
+              const idxB = indices[n]!;
+              if (idxB !== targetIndex) {
+                checkPair(targetIndex, idxB, epochMs);
               }
-              if (mode === 'all-on-all' && idxB < idxA) {
-                continue;
-              }
-              const objB = objects[idxB]!;
-              if (!radialIntervalsOverlap(objA.radialBoundsKm, objB.radialBoundsKm, radialMarginKm)) {
-                continue;
-              }
+            }
+          }
+        }
+      }
+    } else {
+      // Iterate occupied cells once; check intra-cell pairs and 13 canonical forward neighbor cells
+      for (const bucket of grid.values()) {
+        const listA = bucket.indices;
+        const lenA = listA.length;
+        for (let a = 0; a < lenA; a += 1) {
+          const idxA = listA[a]!;
+          for (let b = a + 1; b < lenA; b += 1) {
+            checkPair(idxA, listA[b]!, epochMs);
+          }
+        }
 
-              spatialHashChecks += 1;
-              const posB = positions.get(idxB);
-              if (!posB) {
-                continue;
-              }
-
-              const distKm = Math.hypot(
-                posA[0] - posB[0],
-                posA[1] - posB[1],
-                posA[2] - posB[2],
-              );
-
-              if (distKm <= candidateRadiusKm) {
-                const primaryIdx = mode === 'target' ? targetIndex : Math.min(idxA, idxB);
-                const secondaryIdx = mode === 'target' ? idxB : Math.max(idxA, idxB);
-                const pairKey = `${primaryIdx}:${secondaryIdx}`;
-                const existing = bestCandidateByPair.get(pairKey);
-                if (!existing || distKm < existing.approxDistKm) {
-                  bestCandidateByPair.set(pairKey, {
-                    i: primaryIdx,
-                    j: secondaryIdx,
-                    epochMs,
-                    approxDistKm: distKm,
-                  });
-                }
-              }
+        const { cx, cy, cz } = bucket;
+        for (let o = 0; o < HALF_NEIGHBOR_OFFSETS.length; o += 1) {
+          const offset = HALF_NEIGHBOR_OFFSETS[o]!;
+          const neighbor = grid.get(
+            cellKeyNumeric(cx + offset[0], cy + offset[1], cz + offset[2]),
+          );
+          if (!neighbor) {
+            continue;
+          }
+          const listB = neighbor.indices;
+          const lenB = listB.length;
+          for (let a = 0; a < lenA; a += 1) {
+            const idxA = listA[a]!;
+            for (let b = 0; b < lenB; b += 1) {
+              checkPair(idxA, listB[b]!, epochMs);
             }
           }
         }
@@ -331,18 +442,32 @@ export function screenConjunctions(
     }
   }
 
-  // Stage 3: Golden-section search TCA refinement
+  // Stage 3: Golden-section search TCA refinement (prioritize closest linear CPA candidates)
   const alerts: ConjunctionAlert[] = [];
   let goldenSectionRefinements = 0;
 
-  for (const candidate of bestCandidateByPair.values()) {
+  const sortedCandidates = Array.from(bestCandidateByPair.values()).sort(
+    (a, b) => a.approxDistSq - b.approxDistSq,
+  );
+  const maxRefinements = Math.max(maxAlerts * 3, 250);
+  const refinementLimit = Math.min(sortedCandidates.length, maxRefinements);
+  const refineHalfWindowMs = Math.max(stepMs * 0.6, 15_000);
+
+  for (let c = 0; c < refinementLimit; c += 1) {
+    const candidate = sortedCandidates[c]!;
     const objA = objects[candidate.i]!;
     const objB = objects[candidate.j]!;
-    const winStart = Math.max(startEpochMs, candidate.epochMs - stepMs);
-    const winEnd = Math.min(endEpochMs, candidate.epochMs + stepMs);
+    const winStart = Math.max(startEpochMs, candidate.epochMs - refineHalfWindowMs);
+    const winEnd = Math.min(endEpochMs, candidate.epochMs + refineHalfWindowMs);
 
     goldenSectionRefinements += 1;
-    const refined = refineTcaGoldenSection(objA.propagateAt, objB.propagateAt, winStart, winEnd);
+    const refined = refineTcaGoldenSection(
+      objA.propagateAt,
+      objB.propagateAt,
+      winStart,
+      winEnd,
+      200,
+    );
     if (!refined) {
       continue;
     }

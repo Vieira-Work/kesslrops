@@ -1,6 +1,8 @@
 import {
+  jday,
   json2satrec,
   propagate,
+  sgp4,
   twoline2satrec,
   type OMMJsonObject,
   type SatRec,
@@ -58,6 +60,99 @@ export function propagateSgp4(satrec: SatRec, epochMs: number): EciState | null 
   }
 
   return { positionKm, velocityKmS };
+}
+
+export function epochMsToJday(epochMs: number): number {
+  const d = new Date(epochMs);
+  return jday(
+    d.getUTCFullYear(),
+    d.getUTCMonth() + 1,
+    d.getUTCDate(),
+    d.getUTCHours(),
+    d.getUTCMinutes(),
+    d.getUTCSeconds() + d.getUTCMilliseconds() / 1000,
+  );
+}
+
+/**
+ * Fast SGP4 propagation using a precomputed Julian Day (avoids per-object Date/jday overhead in batch loops).
+ */
+export function propagateSgp4AtJday(satrec: SatRec, jd: number): EciState | null {
+  const tsinceMinutes = (jd - satrec.jdsatepoch) * 1440;
+  const result = sgp4(satrec, tsinceMinutes);
+  if (!result || satrec.error !== 0) {
+    return null;
+  }
+
+  const px = result.position.x;
+  const py = result.position.y;
+  const pz = result.position.z;
+  const vx = result.velocity.x;
+  const vy = result.velocity.y;
+  const vz = result.velocity.z;
+
+  if (
+    !Number.isFinite(px) ||
+    !Number.isFinite(py) ||
+    !Number.isFinite(pz) ||
+    !Number.isFinite(vx) ||
+    !Number.isFinite(vy) ||
+    !Number.isFinite(vz)
+  ) {
+    return null;
+  }
+
+  return {
+    positionKm: [px, py, pz],
+    velocityKmS: [vx, vy, vz],
+  };
+}
+
+/**
+ * Zero-allocation SGP4 propagation directly into typed arrays (for high-throughput STCA screening).
+ */
+export function propagateSgp4AtJdayInto(
+  satrec: SatRec,
+  jd: number,
+  posX: Float64Array,
+  posY: Float64Array,
+  posZ: Float64Array,
+  velX: Float64Array,
+  velY: Float64Array,
+  velZ: Float64Array,
+  index: number,
+): boolean {
+  const tsinceMinutes = (jd - satrec.jdsatepoch) * 1440;
+  const result = sgp4(satrec, tsinceMinutes);
+  if (!result || satrec.error !== 0) {
+    return false;
+  }
+
+  const px = result.position.x;
+  const py = result.position.y;
+  const pz = result.position.z;
+  const vx = result.velocity.x;
+  const vy = result.velocity.y;
+  const vz = result.velocity.z;
+
+  if (
+    !Number.isFinite(px) ||
+    !Number.isFinite(py) ||
+    !Number.isFinite(pz) ||
+    !Number.isFinite(vx) ||
+    !Number.isFinite(vy) ||
+    !Number.isFinite(vz)
+  ) {
+    return false;
+  }
+
+  posX[index] = px;
+  posY[index] = py;
+  posZ[index] = pz;
+  velX[index] = vx;
+  velY[index] = vy;
+  velZ[index] = vz;
+  return true;
 }
 
 export function computeRadialBoundsFromElements(
