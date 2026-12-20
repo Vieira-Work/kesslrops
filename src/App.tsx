@@ -473,7 +473,7 @@ export function App() {
           baseEpochRef.current,
         );
         const leadHours = Math.max(0.25, (alert.tcaMs - burnEpochMs) / 3_600_000);
-        const horizonHours = Math.max(1.8, Math.min(24, leadHours + 1.0));
+        const horizonHours = Math.max(1.0, Math.min(24, leadHours + 0.35));
 
         const res = await client.simulateCam({
           targetId: alert.primaryId,

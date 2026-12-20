@@ -44,16 +44,18 @@ export function createConflictScenario(
   }
 
   // Place debris offset strictly along R (orthogonal to T-N crossing plane)
-  // so true TCA occurs at T0 + leadMinutes with exact missDistanceKm
+  // so true TCA occurs at T0 + leadMinutes with exact missDistanceKm.
+  // Give the debris a slightly elliptical orbit (1.035x speed -> ~103 min period vs ISS ~92.9 min)
+  // to avoid artificial identical-period orbital resonance at the opposite node.
   const { radial, transverse, normal } = computeRtnBasis(issAtTca);
-  const orbitalSpeedKmS = vecNorm(issAtTca.velocityKmS);
-  const crossingAngleRad = Math.PI / 3; // 60 deg crossing -> ~7.6 km/s relative speed
+  const debrisSpeedKmS = vecNorm(issAtTca.velocityKmS) * 1.035;
+  const crossingAngleRad = Math.PI / 3; // 60 deg crossing -> ~7.8 km/s relative speed
 
   const debrisAtTca: EciState = {
     positionKm: vecAdd(issAtTca.positionKm, vecScale(radial, missDistanceKm)),
     velocityKmS: vecAdd(
-      vecScale(transverse, orbitalSpeedKmS * Math.cos(crossingAngleRad)),
-      vecScale(normal, orbitalSpeedKmS * Math.sin(crossingAngleRad)),
+      vecScale(transverse, debrisSpeedKmS * Math.cos(crossingAngleRad)),
+      vecScale(normal, debrisSpeedKmS * Math.sin(crossingAngleRad)),
     ),
   };
 

@@ -251,24 +251,19 @@ export class Map2DView {
         const [nx, ny, nz] = geodeticToSceneSurface(latDeg, lonDeg, 1);
         const ndl = nx * sx + ny * sy + nz * sz;
 
-        // Smooth day/night transition matching the 3D globe shader
+        // Smooth day/night transition matching the 3D globe shader (continuous RGB + alpha blend)
         const t = Math.max(0, Math.min(1, (ndl + 0.14) / 0.36));
         const dayFactor = t * t * (3 - 2 * t);
-        const nightAlpha = (1 - dayFactor) * 0.58;
-        const twilight = Math.exp(-((ndl * 7.5) ** 2)) * 0.18;
+        const nightWeight = (1 - dayFactor) * 0.58;
+        const twilightWeight = Math.exp(-((ndl * 6.5) ** 2)) * 0.16;
+        const totalAlpha = Math.min(0.7, nightWeight + twilightWeight);
+        const twMix = totalAlpha > 1e-4 ? twilightWeight / totalAlpha : 0;
 
         const idx = (row * NIGHT_MASK_W + col) * 4;
-        if (twilight > 0.04 && dayFactor > 0.15 && dayFactor < 0.85) {
-          data[idx] = 36;
-          data[idx + 1] = 108;
-          data[idx + 2] = 152;
-          data[idx + 3] = Math.round((nightAlpha + twilight) * 255);
-        } else {
-          data[idx] = 4;
-          data[idx + 1] = 10;
-          data[idx + 2] = 22;
-          data[idx + 3] = Math.round(nightAlpha * 255);
-        }
+        data[idx] = Math.round(4 * (1 - twMix) + 36 * twMix);
+        data[idx + 1] = Math.round(10 * (1 - twMix) + 108 * twMix);
+        data[idx + 2] = Math.round(22 * (1 - twMix) + 152 * twMix);
+        data[idx + 3] = Math.round(totalAlpha * 255);
       }
     }
 

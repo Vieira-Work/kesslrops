@@ -69,7 +69,7 @@ flowchart LR
 | 24h all-on-all STCA screening | **~1.5 s** (`< 2,000 ms` budget across 1,250 objects) |
 | Post-burn RK4 + J2 CAM simulation | **~7 ms** (burn-to-TCA + dashed 3D trajectory) |
 | Satellite cloud rendering | **1 draw call** (`THREE.InstancedMesh`, 60 FPS) |
-| Unit test suite (Vitest) | **29 / 29 passing** across 10 test suites |
+| Unit test suite (Vitest) | **30 / 30 passing** across 10 test suites |
 
 ---
 
