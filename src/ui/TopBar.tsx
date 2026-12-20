@@ -1,0 +1,102 @@
+import { useEffect, useState } from 'react';
+import {
+  ORBIT_REGIME_FILTERS,
+  formatUtcClock,
+  type OrbitRegimeFilter,
+} from '../state/shellConstants';
+
+interface TopBarProps {
+  activeFilter: OrbitRegimeFilter;
+  onFilterChange: (filter: OrbitRegimeFilter) => void;
+  conflictArmed: boolean;
+  onConflictScenarioClick: () => void;
+}
+
+export function TopBar({
+  activeFilter,
+  onFilterChange,
+  conflictArmed,
+  onConflictScenarioClick,
+}: TopBarProps) {
+  const [utcText, setUtcText] = useState<string>(() => formatUtcClock(new Date()));
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setUtcText(formatUtcClock(new Date()));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  return (
+    <header className="hud-panel pointer-events-auto flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-2.5">
+      <div className="flex items-center gap-4">
+        <div className="flex items-center gap-2.5">
+          <svg
+            aria-hidden="true"
+            className="h-7 w-7 text-cyan-400"
+            viewBox="0 0 32 32"
+            fill="none"
+          >
+            <circle cx="16" cy="16" r="12" stroke="currentColor" strokeOpacity="0.35" strokeWidth="1.5" />
+            <ellipse
+              cx="16"
+              cy="16"
+              rx="13.5"
+              ry="5.5"
+              transform="rotate(-24 16 16)"
+              stroke="currentColor"
+              strokeWidth="1.75"
+            />
+            <circle cx="16" cy="16" r="2.75" fill="currentColor" />
+            <circle cx="25.5" cy="11.5" r="2" fill="#38bdf8" />
+          </svg>
+          <span className="text-lg font-semibold tracking-tight text-slate-50">
+            KesslrOps
+          </span>
+        </div>
+
+        <nav aria-label="Orbit regime filters" className="flex items-center gap-1 rounded-lg border border-slate-700/60 bg-slate-950/60 p-1">
+          {ORBIT_REGIME_FILTERS.map((regime) => {
+            const isActive = activeFilter === regime;
+            return (
+              <button
+                key={regime}
+                type="button"
+                onClick={() => onFilterChange(regime)}
+                aria-pressed={isActive}
+                className={`rounded-md px-3 py-1 text-xs font-semibold tracking-wider transition ${
+                  isActive
+                    ? 'bg-sky-500 text-slate-950 shadow-[0_0_12px_rgba(56,189,248,0.45)]'
+                    : 'text-slate-300 hover:bg-slate-800/80 hover:text-slate-100'
+                }`}
+              >
+                {regime}
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-950/40 px-3 py-1.5 text-xs font-medium text-emerald-300">
+          <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
+          <span className="font-mono-tabular tracking-wide">
+            LIVE · UTC {utcText}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={onConflictScenarioClick}
+          className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold tracking-wide transition ${
+            conflictArmed
+              ? 'border-amber-400 bg-amber-500/25 text-amber-200 shadow-[0_0_14px_rgba(245,158,11,0.35)]'
+              : 'border-amber-500/60 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+          }`}
+        >
+          Conflict Scenario
+        </button>
+      </div>
+    </header>
+  );
+}
