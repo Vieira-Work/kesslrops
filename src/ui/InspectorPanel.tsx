@@ -1,9 +1,9 @@
 import { useState } from 'react';
+import type { ConjunctionAlert } from '../astro/conjunction';
 import type { CatalogObject } from '../data/catalogLoader';
-import type { PreviewConjunctionItem } from '../state/shellConstants';
 
 interface InspectorPanelProps {
-  selectedAlert: PreviewConjunctionItem;
+  selectedAlert?: ConjunctionAlert | null;
   selectedObject?: CatalogObject | null;
 }
 
@@ -16,12 +16,12 @@ export function InspectorPanel({
   const [normal, setNormal] = useState(0.1);
   const [simulated, setSimulated] = useState(false);
 
+  const baseMissKm = selectedAlert?.missDistanceKm ?? 0;
   const deltaVMag = Math.hypot(prograde, radial, normal);
-  const projectedMissKm = Math.max(
-    selectedAlert.missDistanceKm,
-    selectedAlert.missDistanceKm + deltaVMag * 40,
-  );
-  const isClear = projectedMissKm >= 25 || deltaVMag >= 0.35;
+  const projectedMissKm = selectedAlert
+    ? Math.max(baseMissKm, baseMissKm + deltaVMag * 40)
+    : 0;
+  const isClear = !selectedAlert || projectedMissKm >= 25 || deltaVMag >= 0.35;
 
   const formatDelta = (value: number) =>
     `${value > 0 ? '+' : ''}${value.toFixed(2)} m/s`;
@@ -54,13 +54,10 @@ export function InspectorPanel({
         ) : (
           <>
             <p className="text-xs font-semibold text-slate-100">
-              {selectedAlert.primaryName} · LEO 418 km
+              {selectedAlert?.primaryName ?? 'Select an orbital object'}
             </p>
             <p className="font-mono-tabular mt-1 text-[11px] text-slate-400">
-              Inclination: 51.64° · Alt: 418.2 km
-            </p>
-            <p className="font-mono-tabular text-[11px] text-slate-400">
-              RTN Burn Preview (Shell)
+              Click any satellite or conjunction alert
             </p>
           </>
         )}
@@ -132,17 +129,33 @@ export function InspectorPanel({
       </div>
 
       <div className="rounded-xl border border-slate-700/60 bg-slate-950/65 p-3">
-        <p className="text-[11px] text-slate-400">Miss distance</p>
+        <p className="text-[11px] text-slate-400">
+          {selectedAlert
+            ? `Miss distance vs ${selectedAlert.secondaryName}`
+            : 'Miss distance'}
+        </p>
         <div className="mt-1 flex items-center justify-between gap-2">
-          <p className="font-mono-tabular text-sm font-bold">
-            <span className="text-rose-400">
-              {selectedAlert.missDistanceKm.toFixed(1)} km
-            </span>
-            <span className="mx-1.5 text-slate-500">→</span>
-            <span className="text-emerald-400">
-              {projectedMissKm.toFixed(1)} km
-            </span>
-          </p>
+          {selectedAlert ? (
+            <p className="font-mono-tabular text-sm font-bold">
+              <span
+                className={
+                  selectedAlert.severity === 'red'
+                    ? 'text-rose-400'
+                    : 'text-amber-300'
+                }
+              >
+                {baseMissKm < 10 ? baseMissKm.toFixed(2) : baseMissKm.toFixed(1)} km
+              </span>
+              <span className="mx-1.5 text-slate-500">→</span>
+              <span className="text-emerald-400">
+                {projectedMissKm.toFixed(1)} km
+              </span>
+            </p>
+          ) : (
+            <p className="font-mono-tabular text-xs text-slate-400">
+              No active conjunction selected
+            </p>
+          )}
           <span
             className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold tracking-wider ${
               isClear

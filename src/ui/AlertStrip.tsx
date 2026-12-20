@@ -1,21 +1,37 @@
-import { useState } from 'react';
-import {
-  SHELL_PREVIEW_ALERTS,
-  type AlertSeverity,
-  type PreviewConjunctionItem,
-} from '../state/shellConstants';
+import type { AlertSeverity as AstroSeverity, ConjunctionAlert } from '../astro/conjunction';
+import { getAlertKey } from '../state/shellConstants';
 
 interface AlertStripProps {
-  selectedId: string;
-  onSelect: (item: PreviewConjunctionItem) => void;
+  alerts: readonly ConjunctionAlert[];
+  selectedAlertKey: string | null;
+  simEpochMs: number;
+  stcaLoading: boolean;
+  stcaComputeMs: number | null;
+  searchQuery: string;
+  onSearchChange: (query: string) => void;
+  onSelectAlert: (alert: ConjunctionAlert) => void;
 }
 
+type UiSeverity = 'CRITICAL' | 'WARNING' | 'CLEAR';
+
+const SEVERITY_LABEL: Record<AstroSeverity, UiSeverity> = {
+  red: 'CRITICAL',
+  amber: 'WARNING',
+  green: 'CLEAR',
+};
+
+const SEVERITY_ORDER: Record<AstroSeverity, number> = {
+  red: 0,
+  amber: 1,
+  green: 2,
+};
+
 const SEVERITY_STYLES: Record<
-  AlertSeverity,
+  UiSeverity,
   { border: string; badge: string; distance: string }
 > = {
   CRITICAL: {
-    border: 'border-l-rose-500 border-rose-500/35 bg-rose-950/30 hover:bg-rose-950/45',
+    border: 'border-l-rose-500 border-rose-500/35 bg-rose-950/35 hover:bg-rose-950/50',
     badge: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
     distance: 'text-rose-400',
   },
@@ -31,22 +47,50 @@ const SEVERITY_STYLES: Record<
   },
 };
 
-export function AlertStrip({ selectedId, onSelect }: AlertStripProps) {
-  const [query, setQuery] = useState('');
+function formatTcaCountdown(tcaMs: number, simEpochMs: number): string {
+  const deltaSec = Math.round((tcaMs - simEpochMs) / 1000);
+  const sign = deltaSec >= 0 ? 'T-' : 'T+';
+  const absSec = Math.abs(deltaSec);
+  const hh = String(Math.floor(absSec / 3600)).padStart(2, '0');
+  const mm = String(Math.floor((absSec % 3600) / 60)).padStart(2, '0');
+  const ss = String(absSec % 60).padStart(2, '0');
+  return `${sign}${hh}:${mm}:${ss}`;
+}
 
-  const filtered = SHELL_PREVIEW_ALERTS.filter((item) => {
-    const q = query.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      item.primaryName.toLowerCase().includes(q) ||
-      item.secondaryName.toLowerCase().includes(q)
-    );
-  });
+export function AlertStrip({
+  alerts,
+  selectedAlertKey,
+  simEpochMs,
+  stcaLoading,
+  stcaComputeMs,
+  searchQuery,
+  onSearchChange,
+  onSelectAlert,
+}: AlertStripProps) {
+  const q = searchQuery.trim().toLowerCase();
+  const filtered = [...alerts]
+    .sort(
+      (a, b) =>
+        SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] ||
+        a.missDistanceKm - b.missDistanceKm ||
+        a.tcaMs - b.tcaMs,
+    )
+    .filter((item) => {
+      if (!q) {
+        return true;
+      }
+      return (
+        item.primaryName.toLowerCase().includes(q) ||
+        item.secondaryName.toLowerCase().includes(q) ||
+        item.primaryId.toLowerCase().includes(q) ||
+        item.secondaryId.toLowerCase().includes(q)
+      );
+    });
 
   return (
     <aside
       aria-label="Conjunction alerts"
-      className="hud-panel pointer-events-auto flex w-full max-w-[300px] flex-col gap-3 rounded-2xl p-4"
+      className="hud-panel pointer-events-auto flex max-h-full w-full max-w-[300px] flex-col gap-3 rounded-2xl p-4"
     >
       <div className="flex items-center justify-between">
         <h2 className="text-xs font-semibold tracking-[0.14em] text-slate-200">
@@ -61,55 +105,80 @@ export function AlertStrip({ selectedId, onSelect }: AlertStripProps) {
         <span className="sr-only">Search objects</span>
         <input
           type="search"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search"
+          value={searchQuery}
+          onChange={(event) => onSearchChange(event.target.value)}
+          placeholder="Search name or NORAD ID"
           className="w-full rounded-lg border border-slate-700/60 bg-slate-950/70 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400/60 focus:outline-none"
         />
       </label>
 
-      <div className="flex flex-col gap-2.5">
-        {filtered.map((item) => {
-          const style = SEVERITY_STYLES[item.severity];
-          const isSelected = item.id === selectedId;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onSelect(item)}
-              className={`w-full rounded-xl border border-l-4 p-3 text-left transition ${style.border} ${
-                isSelected ? 'ring-1 ring-cyan-400/60' : ''
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
+      <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto pr-0.5">
+        {stcaLoading && filtered.length === 0 ? (
+          <div className="rounded-xl border border-slate-800/80 bg-slate-950/50 p-3 text-xs text-slate-400">
+            Screening 24h orbital horizon…
+          </div>
+        ) : filtered.length === 0 ? (
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3 text-xs text-emerald-300">
+            No conjunctions ≤ 25 km in current filter.
+          </div>
+        ) : (
+          filtered.slice(0, 25).map((item) => {
+            const label = SEVERITY_LABEL[item.severity];
+            const style = SEVERITY_STYLES[label];
+            const key = getAlertKey(item);
+            const isSelected = key === selectedAlertKey;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => onSelectAlert(item)}
+                className={`w-full rounded-xl border border-l-4 p-3 text-left transition ${style.border} ${
+                  isSelected ? 'ring-1 ring-cyan-400/75' : ''
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <span
+                      className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-semibold tracking-wider ${style.badge}`}
+                    >
+                      {label}
+                    </span>
+                    <p className="mt-1.5 truncate text-xs font-semibold text-slate-100">
+                      {item.primaryName} vs
+                    </p>
+                    <p className="truncate text-xs font-semibold text-slate-200">
+                      {item.secondaryName}
+                    </p>
+                  </div>
                   <span
-                    className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-semibold tracking-wider ${style.badge}`}
+                    className={`font-mono-tabular shrink-0 text-base font-bold ${style.distance}`}
                   >
-                    {item.severity}
+                    {item.missDistanceKm < 10
+                      ? item.missDistanceKm.toFixed(2)
+                      : item.missDistanceKm.toFixed(1)}{' '}
+                    km
                   </span>
-                  <p className="mt-1.5 truncate text-xs font-semibold text-slate-100">
-                    {item.primaryName} vs
-                  </p>
-                  <p className="truncate text-xs font-semibold text-slate-200">
-                    {item.secondaryName}
-                  </p>
                 </div>
-                <span className={`font-mono-tabular shrink-0 text-base font-bold ${style.distance}`}>
-                  {item.missDistanceKm.toFixed(1)} km
-                </span>
-              </div>
-              <p className="font-mono-tabular mt-2 text-[11px] text-slate-400">
-                {item.tcaLabel}
-              </p>
-            </button>
-          );
-        })}
+                <div className="font-mono-tabular mt-2 flex items-center justify-between text-[11px] text-slate-400">
+                  <span>{formatTcaCountdown(item.tcaMs, simEpochMs)}</span>
+                  <span>{item.relativeSpeedKmS.toFixed(1)} km/s</span>
+                </div>
+              </button>
+            );
+          })
+        )}
       </div>
 
-      <p className="mt-auto border-t border-slate-800/80 pt-2.5 text-[11px] text-slate-400">
-        STCA engine preview · Live propagation connects in T4/T6.
-      </p>
+      <div className="flex items-center justify-between border-t border-slate-800/80 pt-2 text-[11px] text-slate-400">
+        <span>STCA 24h · ≤ 25 km</span>
+        <span className="font-mono-tabular">
+          {stcaLoading
+            ? 'Scanning…'
+            : stcaComputeMs !== null
+              ? `${Math.round(stcaComputeMs)} ms`
+              : 'Ready'}
+        </span>
+      </div>
     </aside>
   );
 }

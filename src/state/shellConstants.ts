@@ -68,3 +68,10 @@ export function formatUtcClock(date: Date): string {
   const ss = String(date.getUTCSeconds()).padStart(2, '0');
   return `${hh}:${mm}:${ss}`;
 }
+
+export function getAlertKey(alert: {
+  primaryId: string;
+  secondaryId: string;
+}): string {
+  return `${alert.primaryId}:${alert.secondaryId}`;
+}

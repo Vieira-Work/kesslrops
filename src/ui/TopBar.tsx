@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
 import {
   ORBIT_REGIME_FILTERS,
   formatUtcClock,
   type OrbitRegimeFilter,
+  type TimeWarpFactor,
 } from '../state/shellConstants';
 
 interface TopBarProps {
@@ -10,6 +10,9 @@ interface TopBarProps {
   onFilterChange: (filter: OrbitRegimeFilter) => void;
   conflictArmed: boolean;
   onConflictScenarioClick: () => void;
+  simEpochMs: number;
+  isPlaying: boolean;
+  timeWarp: TimeWarpFactor;
 }
 
 export function TopBar({
@@ -17,15 +20,28 @@ export function TopBar({
   onFilterChange,
   conflictArmed,
   onConflictScenarioClick,
+  simEpochMs,
+  isPlaying,
+  timeWarp,
 }: TopBarProps) {
-  const [utcText, setUtcText] = useState<string>(() => formatUtcClock(new Date()));
+  const utcText = formatUtcClock(new Date(simEpochMs));
+  const modeLabel = !isPlaying
+    ? 'PAUSED'
+    : timeWarp === 1
+      ? 'LIVE'
+      : `SIM ${timeWarp}x`;
 
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setUtcText(formatUtcClock(new Date()));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const badgeTone = !isPlaying
+    ? 'border-slate-500/40 bg-slate-900/60 text-slate-300'
+    : timeWarp === 1
+      ? 'border-emerald-500/30 bg-emerald-950/40 text-emerald-300'
+      : 'border-sky-500/35 bg-sky-950/40 text-sky-300';
+
+  const dotTone = !isPlaying
+    ? 'bg-slate-400'
+    : timeWarp === 1
+      ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]'
+      : 'bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.9)]';
 
   return (
     <header className="hud-panel pointer-events-auto flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-2.5">
@@ -37,7 +53,14 @@ export function TopBar({
             viewBox="0 0 32 32"
             fill="none"
           >
-            <circle cx="16" cy="16" r="12" stroke="currentColor" strokeOpacity="0.35" strokeWidth="1.5" />
+            <circle
+              cx="16"
+              cy="16"
+              r="12"
+              stroke="currentColor"
+              strokeOpacity="0.35"
+              strokeWidth="1.5"
+            />
             <ellipse
               cx="16"
               cy="16"
@@ -55,7 +78,10 @@ export function TopBar({
           </span>
         </div>
 
-        <nav aria-label="Orbit regime filters" className="flex items-center gap-1 rounded-lg border border-slate-700/60 bg-slate-950/60 p-1">
+        <nav
+          aria-label="Orbit regime filters"
+          className="flex items-center gap-1 rounded-lg border border-slate-700/60 bg-slate-950/60 p-1"
+        >
           {ORBIT_REGIME_FILTERS.map((regime) => {
             const isActive = activeFilter === regime;
             return (
@@ -78,23 +104,27 @@ export function TopBar({
       </div>
 
       <div className="flex items-center gap-3">
-        <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-950/40 px-3 py-1.5 text-xs font-medium text-emerald-300">
-          <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
+        <div
+          data-testid="utc-clock"
+          className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium ${badgeTone}`}
+        >
+          <span className={`h-2 w-2 rounded-full ${dotTone}`} />
           <span className="font-mono-tabular tracking-wide">
-            LIVE · UTC {utcText}
+            {modeLabel} · UTC {utcText}
           </span>
         </div>
 
         <button
           type="button"
           onClick={onConflictScenarioClick}
+          aria-pressed={conflictArmed}
           className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold tracking-wide transition ${
             conflictArmed
-              ? 'border-amber-400 bg-amber-500/25 text-amber-200 shadow-[0_0_14px_rgba(245,158,11,0.35)]'
+              ? 'border-rose-400 bg-rose-500/25 text-rose-200 shadow-[0_0_14px_rgba(244,63,94,0.4)]'
               : 'border-amber-500/60 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
           }`}
         >
-          Conflict Scenario
+          {conflictArmed ? 'Conflict Active' : 'Conflict Scenario'}
         </button>
       </div>
     </header>

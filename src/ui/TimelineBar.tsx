@@ -1,3 +1,4 @@
+import type { ConjunctionAlert } from '../astro/conjunction';
 import {
   TIMELINE_MARKERS,
   TIME_WARP_FACTORS,
@@ -11,6 +12,18 @@ interface TimelineBarProps {
   onTimeWarpChange: (factor: TimeWarpFactor) => void;
   progressHours: number;
   onProgressChange: (hours: number) => void;
+  baseEpochMs: number;
+  alerts: readonly ConjunctionAlert[];
+}
+
+const HORIZON_MS = 24 * 3600 * 1000;
+
+function formatOffsetHours(hours: number): string {
+  const totalSec = Math.max(0, Math.round(hours * 3600));
+  const hh = String(Math.floor(totalSec / 3600)).padStart(2, '0');
+  const mm = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+  const ss = String(totalSec % 60).padStart(2, '0');
+  return `+${hh}:${mm}:${ss}`;
 }
 
 export function TimelineBar({
@@ -20,7 +33,24 @@ export function TimelineBar({
   onTimeWarpChange,
   progressHours,
   onProgressChange,
+  baseEpochMs,
+  alerts,
 }: TimelineBarProps) {
+  const tcaTicks = alerts
+    .map((alert) => {
+      const ratio = (alert.tcaMs - baseEpochMs) / HORIZON_MS;
+      if (ratio < 0 || ratio > 1) {
+        return null;
+      }
+      return {
+        key: `${alert.primaryId}:${alert.secondaryId}:${alert.tcaMs}`,
+        percent: ratio * 100,
+        severity: alert.severity,
+        title: `${alert.primaryName} vs ${alert.secondaryName} (${alert.missDistanceKm.toFixed(2)} km)`,
+      };
+    })
+    .filter((tick): tick is NonNullable<typeof tick> => tick !== null);
+
   return (
     <footer className="hud-panel pointer-events-auto flex flex-wrap items-center gap-4 rounded-xl px-4 py-2.5">
       <div className="flex items-center gap-2">
@@ -60,16 +90,34 @@ export function TimelineBar({
       </div>
 
       <div className="min-w-[200px] flex-1">
-        <input
-          type="range"
-          aria-label="Forecast timeline hours"
-          min={0}
-          max={24}
-          step={0.25}
-          value={progressHours}
-          onChange={(event) => onProgressChange(Number(event.target.value))}
-          className="h-1.5 w-full cursor-pointer accent-sky-400"
-        />
+        <div className="relative flex items-center">
+          {/* TCA alert ticks along the 24h scrubber */}
+          <div className="pointer-events-none absolute inset-x-0 top-1/2 h-3 -translate-y-1/2">
+            {tcaTicks.map((tick) => (
+              <span
+                key={tick.key}
+                title={tick.title}
+                style={{ left: `${tick.percent}%` }}
+                className={`absolute top-0 h-3 w-0.5 -translate-x-1/2 rounded-full ${
+                  tick.severity === 'red'
+                    ? 'bg-rose-500 shadow-[0_0_6px_rgba(244,63,94,0.9)]'
+                    : 'bg-amber-400/90'
+                }`}
+              />
+            ))}
+          </div>
+
+          <input
+            type="range"
+            aria-label="Forecast timeline hours"
+            min={0}
+            max={24}
+            step={0.01}
+            value={progressHours}
+            onChange={(event) => onProgressChange(Number(event.target.value))}
+            className="relative z-10 h-1.5 w-full cursor-pointer accent-sky-400"
+          />
+        </div>
         <div className="font-mono-tabular mt-1 flex justify-between text-[10px] text-slate-400">
           {TIMELINE_MARKERS.map((marker) => (
             <span key={marker}>{marker}</span>
@@ -79,7 +127,7 @@ export function TimelineBar({
 
       <div className="flex items-center gap-2">
         <span className="font-mono-tabular text-xs text-slate-300">
-          +24h Forecast
+          {formatOffsetHours(progressHours)} · +24h Forecast
         </span>
         <div className="flex items-center overflow-hidden rounded-lg border border-slate-700/70 bg-slate-950/70">
           <button

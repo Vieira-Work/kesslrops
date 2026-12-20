@@ -11,8 +11,9 @@ export interface SatelliteCloudItemMeta {
 }
 
 const BASE_SCALE = 1;
-const SELECTED_SCALE = 2.15;
+const SELECTED_SCALE = 2.4;
 const HIDDEN_SCALE = 0;
+const EARTH_OCCLUSION_RADIUS_SQ = 0.995 * 0.995;
 
 export class SatelliteCloud {
   public readonly group = new THREE.Group();
@@ -34,10 +35,10 @@ export class SatelliteCloud {
   private readonly tempVec = new THREE.Vector3();
 
   constructor() {
-    this.geometry = new THREE.SphereGeometry(0.0105, 8, 6);
+    this.geometry = new THREE.SphereGeometry(0.0058, 8, 6);
     this.material = new THREE.MeshBasicMaterial({ color: 0xffffff });
 
-    this.reticleGeometry = new THREE.RingGeometry(0.022, 0.03, 24);
+    this.reticleGeometry = new THREE.RingGeometry(0.015, 0.021, 24);
     this.reticleMaterial = new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
       side: THREE.DoubleSide,
@@ -100,6 +101,13 @@ export class SatelliteCloud {
     this.selectedIndex = index;
     this.applyColors();
     this.applyMatrices();
+  }
+
+  public isSelectedVisible(): boolean {
+    if (this.selectedIndex === null) {
+      return false;
+    }
+    return this.isItemVisible(this.selectedIndex);
   }
 
   public updateReticleOrientation(camera: THREE.Camera): void {
@@ -186,7 +194,7 @@ export class SatelliteCloud {
 
   /**
    * Screen-space proximity pick (in NDC [-1, 1]) over visible satellites.
-   * Uses generous tolerance so small LEO markers are easy to select at any zoom.
+   * Rejects satellites occluded behind the Earth sphere.
    */
   public pick(
     ndcX: number,
@@ -202,6 +210,10 @@ export class SatelliteCloud {
     const count = Math.min(this.items.length, Math.floor(pos.length / 3));
     const maxDistSq = maxNdcDistance * maxNdcDistance;
 
+    const camX = camera.position.x;
+    const camY = camera.position.y;
+    const camZ = camera.position.z;
+
     let bestIndex: number | null = null;
     let bestScore = Number.POSITIVE_INFINITY;
 
@@ -214,6 +226,23 @@ export class SatelliteCloud {
       const z = pos[i * 3 + 2]!;
       if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
         continue;
+      }
+
+      // Earth sphere occlusion check: segment from camera C to satellite P
+      const dirX = x - camX;
+      const dirY = y - camY;
+      const dirZ = z - camZ;
+      const dirLenSq = dirX * dirX + dirY * dirY + dirZ * dirZ;
+      if (dirLenSq > 1e-12) {
+        const t = -(camX * dirX + camY * dirY + camZ * dirZ) / dirLenSq;
+        if (t > 0 && t < 1) {
+          const cx = camX + t * dirX;
+          const cy = camY + t * dirY;
+          const cz = camZ + t * dirZ;
+          if (cx * cx + cy * cy + cz * cz < EARTH_OCCLUSION_RADIUS_SQ) {
+            continue;
+          }
+        }
       }
 
       this.tempVec.set(x, y, z).project(camera);

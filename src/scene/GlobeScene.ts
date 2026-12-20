@@ -322,6 +322,7 @@ export class GlobeScene {
       this.rafId = window.requestAnimationFrame(tick);
       this.controls?.update();
       this.satelliteCloud.updateReticleOrientation(this.camera);
+      this.orbitLines.updatePulse(performance.now() * 0.001, this.camera);
       this.renderer.render(this.scene, this.camera);
     };
     this.rafId = window.requestAnimationFrame(tick);
@@ -343,10 +344,12 @@ export class GlobeScene {
 
   public setOrbitFilter(filter: OrbitRegimeFilter, searchQuery: string = ''): void {
     this.satelliteCloud.setFilter(filter, searchQuery);
+    this.orbitLines.group.visible = this.satelliteCloud.isSelectedVisible();
   }
 
   public setSelectedIndex(index: number | null): void {
     this.satelliteCloud.setSelectedIndex(index);
+    this.orbitLines.group.visible = this.satelliteCloud.isSelectedVisible();
   }
 
   public setOrbitPath(
@@ -355,6 +358,15 @@ export class GlobeScene {
   ): void {
     this.orbitLines.setNominalOrbit(orbitScene);
     this.orbitLines.setGroundTrack(groundTrack);
+    this.orbitLines.group.visible = this.satelliteCloud.isSelectedVisible();
+  }
+
+  public setSecondaryOrbit(orbitScene: Float32Array | null): void {
+    this.orbitLines.setSecondaryOrbit(orbitScene);
+  }
+
+  public setTcaMarker(tcaPositionScene: Vec3 | null): void {
+    this.orbitLines.setTcaMarker(tcaPositionScene);
   }
 
   public setCamTrajectory(
