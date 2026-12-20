@@ -99,6 +99,7 @@ export function App() {
 
   const [webglUnavailable, setWebglUnavailable] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [mobilePanel, setMobilePanel] = useState<'none' | 'alerts' | 'cam'>('none');
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<GlobeScene | null>(null);
@@ -583,13 +584,39 @@ export function App() {
         <div ref={viewportRef} className="h-full w-full" />
 
         {webglUnavailable && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#070B14]/90 p-6 text-center">
-            <div className="hud-panel max-w-md rounded-2xl p-5">
-              <p className="font-mono-tabular text-xs font-semibold tracking-[0.18em] text-amber-300 uppercase">
-                WebGL Unavailable
-              </p>
-              <p className="mt-2 text-xs text-slate-300">
-                3D orbital rendering requires WebGL. Catalog telemetry and HUD panels remain active.
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#070B14]/92 p-6 text-center">
+            <div className="hud-panel flex max-w-md flex-col items-center rounded-2xl border-cyan-500/25 p-6">
+              <svg
+                aria-hidden="true"
+                className="h-12 w-12 text-cyan-400/75"
+                viewBox="0 0 48 48"
+                fill="none"
+              >
+                <circle
+                  cx="24"
+                  cy="24"
+                  r="19"
+                  stroke="currentColor"
+                  strokeOpacity="0.28"
+                  strokeWidth="1.5"
+                  strokeDasharray="3 3"
+                />
+                <ellipse
+                  cx="24"
+                  cy="24"
+                  rx="20"
+                  ry="8"
+                  transform="rotate(-24 24 24)"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                />
+                <circle cx="24" cy="24" r="3" fill="currentColor" />
+              </svg>
+              <span className="font-mono-tabular mt-3 rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold tracking-[0.18em] text-amber-300 uppercase">
+                WebGL Fallback · 2D HUD Mode
+              </span>
+              <p className="mt-2 text-xs leading-relaxed text-slate-300">
+                3D orbital globe rendering is unavailable in this browser context. Live SGP4 catalog telemetry, 24h STCA screening, and RK4+J2 CAM simulations remain active in the console panels.
               </p>
             </div>
           </div>
@@ -603,7 +630,7 @@ export function App() {
       </main>
 
       {/* Translucent ATC HUD Overlay */}
-      <div className="pointer-events-none relative z-10 flex h-full flex-col justify-between gap-3 p-4">
+      <div className="pointer-events-none relative z-10 flex h-full flex-col justify-between gap-2.5 p-3 sm:gap-3 sm:p-4">
         <TopBar
           activeFilter={activeFilter}
           onFilterChange={setActiveFilter}
@@ -614,41 +641,95 @@ export function App() {
           timeWarp={timeWarp}
         />
 
-        <div className="flex min-h-0 flex-1 items-start justify-between gap-4 overflow-hidden py-1">
-          <AlertStrip
-            alerts={alerts}
-            selectedAlertKey={selectedAlert ? getAlertKey(selectedAlert) : null}
-            simEpochMs={simEpochMs}
-            stcaLoading={stcaLoading}
-            stcaComputeMs={stcaComputeMs}
-            searchQuery={searchQuery}
-            prioritySecondaryId={conflictArmed ? CONFLICT_DEBRIS_ID : undefined}
-            camOverride={
-              selectedAlert && camResult
-                ? {
-                    alertKey: getAlertKey(selectedAlert),
-                    newMissDistanceKm: camResult.newMissDistanceKm,
-                    newSeverity: camResult.newSeverity,
-                  }
-                : null
+        {/* Compact mobile/tablet (< 1024px) HUD panel toggles so the 3D globe stays unobstructed */}
+        <div className="pointer-events-auto flex items-center justify-between gap-2 lg:hidden">
+          <button
+            type="button"
+            aria-pressed={mobilePanel === 'alerts'}
+            onClick={() =>
+              setMobilePanel((prev) => (prev === 'alerts' ? 'none' : 'alerts'))
             }
-            onSearchChange={setSearchQuery}
-            onSelectAlert={handleSelectAlert}
-          />
-          <InspectorPanel
-            selectedAlert={selectedAlert}
-            selectedObject={selectedObject}
-            dvRtnMps={dvRtnMps}
-            burnTiming={burnTiming}
-            camActive={camActive}
-            camLoading={camLoading}
-            camResult={camResult}
-            camError={camError}
-            onChangeDv={setDvRtnMps}
-            onChangeBurnTiming={setBurnTiming}
-            onSimulateCam={handleSimulateCam}
-            onResetCam={handleResetCam}
-          />
+            className={`hud-panel flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              mobilePanel === 'alerts'
+                ? 'border-cyan-400/70 text-cyan-200'
+                : 'text-slate-200'
+            }`}
+          >
+            <span>Alerts</span>
+            <span className="font-mono-tabular rounded bg-slate-900/90 px-1.5 py-0.5 text-[10px] text-slate-300">
+              {alerts.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={mobilePanel === 'cam'}
+            onClick={() =>
+              setMobilePanel((prev) => (prev === 'cam' ? 'none' : 'cam'))
+            }
+            className={`hud-panel flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              mobilePanel === 'cam'
+                ? 'border-emerald-400/70 text-emerald-200'
+                : 'text-slate-200'
+            }`}
+          >
+            <span>CAM / Δv</span>
+            {camResult?.newSeverity === 'green' && (
+              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                CLEAR
+              </span>
+            )}
+          </button>
+        </div>
+
+        <div className="relative flex min-h-0 flex-1 items-start justify-between gap-4 overflow-hidden py-1">
+          <div
+            className={`${
+              mobilePanel === 'alerts' ? 'flex max-h-full w-full justify-start' : 'hidden'
+            } lg:flex lg:max-h-full lg:w-auto`}
+          >
+            <AlertStrip
+              alerts={alerts}
+              selectedAlertKey={selectedAlert ? getAlertKey(selectedAlert) : null}
+              simEpochMs={simEpochMs}
+              stcaLoading={stcaLoading}
+              stcaComputeMs={stcaComputeMs}
+              searchQuery={searchQuery}
+              prioritySecondaryId={conflictArmed ? CONFLICT_DEBRIS_ID : undefined}
+              camOverride={
+                selectedAlert && camResult
+                  ? {
+                      alertKey: getAlertKey(selectedAlert),
+                      newMissDistanceKm: camResult.newMissDistanceKm,
+                      newSeverity: camResult.newSeverity,
+                    }
+                  : null
+              }
+              onSearchChange={setSearchQuery}
+              onSelectAlert={handleSelectAlert}
+            />
+          </div>
+
+          <div
+            className={`${
+              mobilePanel === 'cam' ? 'flex max-h-full w-full justify-end overflow-y-auto' : 'hidden'
+            } lg:flex lg:max-h-full lg:w-auto lg:overflow-y-auto`}
+          >
+            <InspectorPanel
+              selectedAlert={selectedAlert}
+              selectedObject={selectedObject}
+              dvRtnMps={dvRtnMps}
+              burnTiming={burnTiming}
+              camActive={camActive}
+              camLoading={camLoading}
+              camResult={camResult}
+              camError={camError}
+              onChangeDv={setDvRtnMps}
+              onChangeBurnTiming={setBurnTiming}
+              onSimulateCam={handleSimulateCam}
+              onResetCam={handleResetCam}
+            />
+          </div>
         </div>
 
         <TimelineBar

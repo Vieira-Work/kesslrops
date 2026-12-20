@@ -44,8 +44,8 @@ export function TopBar({
       : 'bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.9)]';
 
   return (
-    <header className="hud-panel pointer-events-auto flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-2.5">
-      <div className="flex items-center gap-4">
+    <header className="hud-panel pointer-events-auto flex max-w-full flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 sm:gap-3 sm:px-4 sm:py-2.5">
+      <div className="flex flex-wrap items-center gap-2 sm:gap-4">
         <div className="flex items-center gap-2.5">
           <svg
             aria-hidden="true"
@@ -103,7 +103,7 @@ export function TopBar({
         </nav>
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-2 sm:gap-3">
         <div
           data-testid="utc-clock"
           className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium ${badgeTone}`}

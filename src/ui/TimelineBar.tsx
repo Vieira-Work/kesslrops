@@ -52,7 +52,7 @@ export function TimelineBar({
     .filter((tick): tick is NonNullable<typeof tick> => tick !== null);
 
   return (
-    <footer className="hud-panel pointer-events-auto flex flex-wrap items-center gap-4 rounded-xl px-4 py-2.5">
+    <footer className="hud-panel pointer-events-auto flex max-w-full flex-wrap items-center gap-2.5 rounded-xl px-3 py-2 sm:gap-4 sm:px-4 sm:py-2.5">
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -89,7 +89,7 @@ export function TimelineBar({
         </div>
       </div>
 
-      <div className="min-w-[200px] flex-1">
+      <div className="min-w-[160px] flex-1">
         <div className="relative flex items-center">
           {/* TCA alert ticks along the 24h scrubber */}
           <div className="pointer-events-none absolute inset-x-0 top-1/2 h-3 -translate-y-1/2">
