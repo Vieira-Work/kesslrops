@@ -14,6 +14,7 @@ import {
   createConflictScenario,
 } from './data/conflictScenario';
 import { GlobeScene } from './scene/GlobeScene';
+import { Map2DView } from './scene/Map2DView';
 import type { SatelliteCloudItemMeta } from './scene/SatelliteCloud';
 import {
   getAlertKey,
@@ -27,12 +28,12 @@ import {
   type CamSimulationSummary,
 } from './ui/InspectorPanel';
 import { TimelineBar } from './ui/TimelineBar';
-import { TopBar } from './ui/TopBar';
+import { TopBar, type ViewProjectionMode } from './ui/TopBar';
 import { OrbitWorkerClient } from './workers/orbitClient';
 
 const HORIZON_HOURS = 24;
 const HORIZON_MS = HORIZON_HOURS * 3600 * 1000;
-const DEFAULT_CAM_DV_RTN: Vec3 = [0, 3.5, 0];
+const DEFAULT_CAM_DV_RTN: Vec3 = [0, 4.5, 0];
 
 function computeBurnEpochMs(
   alert: ConjunctionAlert,
@@ -75,6 +76,7 @@ function buildCloudMetadata(
 
 export function App() {
   const [activeFilter, setActiveFilter] = useState<OrbitRegimeFilter>('ALL');
+  const [viewMode, setViewMode] = useState<ViewProjectionMode>('3D');
   const [searchQuery, setSearchQuery] = useState('');
   const [conflictArmed, setConflictArmed] = useState(false);
 
@@ -102,7 +104,9 @@ export function App() {
   const [mobilePanel, setMobilePanel] = useState<'none' | 'alerts' | 'cam'>('none');
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const map2dViewportRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<GlobeScene | null>(null);
+  const map2dRef = useRef<Map2DView | null>(null);
   const workerRef = useRef<OrbitWorkerClient | null>(null);
   const catalogReadyRef = useRef(false);
   const catalogObjectsRef = useRef<CatalogObject[]>([]);
@@ -180,23 +184,32 @@ export function App() {
     [],
   );
 
-  // Initialize Three.js GlobeScene, Web Worker, real snapshot, and time-warp propagation loop
+  // Initialize Three.js GlobeScene, 2D Map2DView, Web Worker, real snapshot, and time-warp propagation loop
   useEffect(() => {
     const container = viewportRef.current;
-    if (!container) {
+    const map2dContainer = map2dViewportRef.current;
+    if (!container || !map2dContainer) {
       return undefined;
     }
 
     let cancelled = false;
+    const handlePickIndex = (idx: number | null) => {
+      if (idx !== null && idx < catalogObjectsRef.current.length) {
+        setSelectedIndex(idx);
+      }
+    };
+
     const globe = new GlobeScene({
       container,
-      onSelectIndex: (idx) => {
-        if (idx !== null && idx < catalogObjectsRef.current.length) {
-          setSelectedIndex(idx);
-        }
-      },
+      onSelectIndex: handlePickIndex,
     });
     sceneRef.current = globe;
+
+    const map2d = new Map2DView({
+      container: map2dContainer,
+      onSelectIndex: handlePickIndex,
+    });
+    map2dRef.current = map2d;
 
     if (!globe.isWebGLAvailable()) {
       setWebglUnavailable(true);
@@ -218,11 +231,13 @@ export function App() {
       inFlight = true;
       lastPropagatedEpochMs = epochMs;
       globe.setEpochMs(epochMs);
+      map2d.setEpochMs(epochMs);
       void client
         .propagateSnapshot(epochMs)
         .then((res) => {
           if (!cancelled) {
             globe.updatePositions(res.positions);
+            map2d.updatePositions(res.positions);
           }
         })
         .catch(() => {
@@ -275,7 +290,9 @@ export function App() {
         setCatalogObjects(snapshot.objects);
         catalogObjectsRef.current = snapshot.objects;
 
-        globe.setCatalogMetadata(buildCloudMetadata(snapshot.objects, false));
+        const meta = buildCloudMetadata(snapshot.objects, false);
+        globe.setCatalogMetadata(meta);
+        map2d.setCatalogMetadata(meta);
 
         await client.initCatalog(snapshot.objects.map((obj) => obj.omm));
         if (cancelled) {
@@ -312,26 +329,37 @@ export function App() {
       workerRef.current = null;
       globe.dispose();
       sceneRef.current = null;
+      map2d.dispose();
+      map2dRef.current = null;
     };
   }, [runStcaScreening]);
 
-  // Sync TopBar orbit filter + AlertStrip search query to SatelliteCloud & OrbitLines
+  // Toggle 2D canvas animation loop cleanly without restarting Worker or losing state
+  useEffect(() => {
+    map2dRef.current?.setVisible(viewMode === '2D');
+  }, [viewMode]);
+
+  // Sync TopBar orbit filter + AlertStrip search query to SatelliteCloud, OrbitLines, and Map2DView
   useEffect(() => {
     sceneRef.current?.setOrbitFilter(activeFilter, searchQuery);
+    map2dRef.current?.setOrbitFilter(activeFilter, searchQuery);
   }, [activeFilter, searchQuery]);
 
   // Sync selected satellite highlight, 3D orbit line, and ground track
   useEffect(() => {
     const globe = sceneRef.current;
+    const map2d = map2dRef.current;
     const client = workerRef.current;
     if (!globe) {
       return undefined;
     }
 
     globe.setSelectedIndex(selectedIndex);
+    map2d?.setSelectedIndex(selectedIndex);
 
     if (selectedIndex === null || !selectedObject || !client || !catalogReadyRef.current) {
       globe.clearOrbitPath();
+      map2d?.clearOrbitPath();
       return undefined;
     }
 
@@ -346,6 +374,7 @@ export function App() {
         });
         if (!cancelled) {
           globe.setOrbitPath(orbit.orbitScene, orbit.groundTrack);
+          map2d?.setOrbitPath(orbit.orbitScene, orbit.groundTrack);
         }
       } catch {
         // Ignore if selection changed or worker disposed
@@ -360,6 +389,7 @@ export function App() {
   // Sync selected conjunction alert secondary orbit + pulsing TCA marker
   useEffect(() => {
     const globe = sceneRef.current;
+    const map2d = map2dRef.current;
     const client = workerRef.current;
     if (!globe) {
       return undefined;
@@ -368,11 +398,15 @@ export function App() {
     if (!selectedAlert || !client || !catalogReadyRef.current) {
       globe.setSecondaryOrbit(null);
       globe.setTcaMarker(null);
+      map2d?.setSecondaryOrbit(null);
+      map2d?.setTcaMarker(null);
       return undefined;
     }
 
     const tcaEcef = eciToEcef(selectedAlert.primaryPositionKm, selectedAlert.tcaMs);
-    globe.setTcaMarker(ecefToSceneNormalized(tcaEcef));
+    const tcaScene = ecefToSceneNormalized(tcaEcef);
+    globe.setTcaMarker(tcaScene);
+    map2d?.setTcaMarker(tcaScene);
 
     let cancelled = false;
     void (async () => {
@@ -385,10 +419,12 @@ export function App() {
         });
         if (!cancelled) {
           globe.setSecondaryOrbit(secOrbit.orbitScene);
+          map2d?.setSecondaryOrbit(secOrbit.orbitScene);
         }
       } catch {
         if (!cancelled) {
           globe.setSecondaryOrbit(null);
+          map2d?.setSecondaryOrbit(null);
         }
       }
     })();
@@ -409,6 +445,7 @@ export function App() {
       setBurnTiming('now');
     }
     sceneRef.current?.setCamTrajectory(null);
+    map2dRef.current?.setCamTrajectory(null);
   }, []);
 
   const executeCamSimulation = useCallback(
@@ -457,12 +494,14 @@ export function App() {
           computeMs: res.computeMs,
         });
         globe.setCamTrajectory(res.trajectoryScene);
+        map2dRef.current?.setCamTrajectory(res.trajectoryScene);
       } catch (error) {
         if (camRunSeqRef.current === seq) {
           setCamError(
             error instanceof Error ? error.message : 'CAM simulation failed',
           );
           globe.setCamTrajectory(null);
+          map2dRef.current?.setCamTrajectory(null);
         }
       } finally {
         if (camRunSeqRef.current === seq) {
@@ -537,7 +576,11 @@ export function App() {
       setSelectedAlert(null);
       globe.setSecondaryOrbit(null);
       globe.setTcaMarker(null);
-      globe.setCatalogMetadata(buildCloudMetadata(catalogObjectsRef.current, false));
+      map2dRef.current?.setSecondaryOrbit(null);
+      map2dRef.current?.setTcaMarker(null);
+      const baseMeta = buildCloudMetadata(catalogObjectsRef.current, false);
+      globe.setCatalogMetadata(baseMeta);
+      map2dRef.current?.setCatalogMetadata(baseMeta);
       await client.setSyntheticObjects([]);
       await runStcaScreening(baseEpochRef.current, 'all-on-all', undefined, false);
       return;
@@ -561,7 +604,9 @@ export function App() {
     setSearchQuery('');
 
     const scenario = createConflictScenario(iss.omm, t0);
-    globe.setCatalogMetadata(buildCloudMetadata(catalogObjectsRef.current, true));
+    const conflictMeta = buildCloudMetadata(catalogObjectsRef.current, true);
+    globe.setCatalogMetadata(conflictMeta);
+    map2dRef.current?.setCatalogMetadata(conflictMeta);
     await client.setSyntheticObjects([scenario.syntheticObject]);
     setConflictArmed(true);
 
@@ -569,21 +614,30 @@ export function App() {
     const snap = await client.propagateSnapshot(t0);
     globe.setEpochMs(t0);
     globe.updatePositions(snap.positions);
+    map2dRef.current?.setEpochMs(t0);
+    map2dRef.current?.updatePositions(snap.positions);
 
     await runStcaScreening(t0, 'target', CONFLICT_PRIMARY_ID, true);
   }, [clearCamState, conflictArmed, runStcaScreening]);
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#070B14] text-slate-100">
-      {/* 3D Globe Viewport Canvas */}
+      {/* 3D Globe / 2D Equirectangular Viewport Canvas */}
       <main
         id="globe-viewport"
-        aria-label="3D orbital globe viewport"
+        aria-label={viewMode === '3D' ? '3D orbital globe viewport' : '2D orbital map viewport'}
         className="absolute inset-0 bg-[#070B14]"
       >
-        <div ref={viewportRef} className="h-full w-full" />
+        <div
+          ref={viewportRef}
+          className={`h-full w-full ${viewMode === '3D' ? 'block' : 'hidden'}`}
+        />
+        <div
+          ref={map2dViewportRef}
+          className={`h-full w-full ${viewMode === '2D' ? 'block' : 'hidden'}`}
+        />
 
-        {webglUnavailable && (
+        {webglUnavailable && viewMode === '3D' && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#070B14]/92 p-6 text-center">
             <div className="hud-panel flex max-w-md flex-col items-center rounded-2xl border-cyan-500/25 p-6">
               <svg
@@ -634,6 +688,8 @@ export function App() {
         <TopBar
           activeFilter={activeFilter}
           onFilterChange={setActiveFilter}
+          viewMode={viewMode}
+          onViewModeChange={setViewMode}
           conflictArmed={conflictArmed}
           onConflictScenarioClick={() => void handleConflictScenarioToggle()}
           simEpochMs={simEpochMs}

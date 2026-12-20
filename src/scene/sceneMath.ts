@@ -3,6 +3,7 @@ import { epochMsToJday, type Vec3 } from '../astro/sgp4';
 import type { OrbitRegime } from '../data/catalogLoader';
 
 const DEG_TO_RAD = Math.PI / 180;
+const RAD_TO_DEG = 180 / Math.PI;
 
 /**
  * Computes the unit Sun direction vector in right-handed Y-up ECEF scene coordinates
@@ -54,6 +55,123 @@ export function geodeticToSceneSurface(
     radius * Math.sin(lat),
     -radius * cosLat * Math.sin(lon),
   ];
+}
+
+/**
+ * Exact inverse of `geodeticToSceneSurface` (spherical projection for normalized Y-up ECEF scene coords).
+ */
+export function sceneToGeodeticApprox(pos: Vec3): { latDeg: number; lonDeg: number } {
+  const [x, y, z] = pos;
+  const r = Math.hypot(x, y, z);
+  if (r < 1e-12) {
+    return { latDeg: 0, lonDeg: 0 };
+  }
+  const latDeg = Math.asin(Math.max(-1, Math.min(1, y / r))) * RAD_TO_DEG;
+  const lonDeg = Math.atan2(-z, x) * RAD_TO_DEG;
+  return { latDeg, lonDeg };
+}
+
+/**
+ * Maps geodetic (latDeg in [-90, 90], lonDeg in [-180, 180]) to 2D equirectangular UV in [0, 1]^2.
+ * u = 0 at -180 deg, u = 0.5 at 0 deg (Greenwich), u = 1 at +180 deg.
+ * v = 0 at +90 deg (North Pole), v = 0.5 at 0 deg (Equator), v = 1 at -90 deg (South Pole).
+ */
+export function geodeticToMap2dUv(latDeg: number, lonDeg: number): [number, number] {
+  const u = (lonDeg + 180) / 360;
+  const v = (90 - latDeg) / 180;
+  return [u, v];
+}
+
+export function map2dUvToGeodetic(u: number, v: number): { latDeg: number; lonDeg: number } {
+  return {
+    latDeg: 90 - v * 180,
+    lonDeg: u * 360 - 180,
+  };
+}
+
+export function sceneToMap2dUv(pos: Vec3): [number, number] {
+  const { latDeg, lonDeg } = sceneToGeodeticApprox(pos);
+  return geodeticToMap2dUv(latDeg, lonDeg);
+}
+
+/**
+ * Projects a 3D scene-coordinate track (`[x, y, z, ...]`) onto 2D equirectangular UV segments
+ * (`[u, v, ...]`), splitting cleanly across antimeridian (+/-180 deg) crossings and NaN gaps.
+ */
+export function segmentSceneTrack2D(sceneCoords: Float32Array): Float32Array[] {
+  if (sceneCoords.length < 6) {
+    return [];
+  }
+
+  const segments: number[][] = [];
+  let current: number[] = [];
+  let prevU = Number.NaN;
+
+  for (let i = 0; i + 2 < sceneCoords.length; i += 3) {
+    const x = sceneCoords[i]!;
+    const y = sceneCoords[i + 1]!;
+    const z = sceneCoords[i + 2]!;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      if (current.length >= 4) {
+        segments.push(current);
+      }
+      current = [];
+      prevU = Number.NaN;
+      continue;
+    }
+
+    const [u, v] = sceneToMap2dUv([x, y, z]);
+    if (Number.isFinite(prevU) && Math.abs(u - prevU) > 0.5) {
+      if (current.length >= 4) {
+        segments.push(current);
+      }
+      current = [];
+    }
+    current.push(u, v);
+    prevU = u;
+  }
+
+  if (current.length >= 4) {
+    segments.push(current);
+  }
+
+  return segments.map((seg) => Float32Array.from(seg));
+}
+
+/**
+ * Converts geodetic ground-track points into 2D equirectangular UV segments,
+ * splitting cleanly across antimeridian (+/-180 deg) crossings.
+ */
+export function segmentGeodeticTrack2D(
+  points: readonly { latDeg: number; lonDeg: number }[],
+): Float32Array[] {
+  if (points.length < 2) {
+    return [];
+  }
+
+  const segments: number[][] = [];
+  let current: number[] = [];
+
+  for (let i = 0; i < points.length; i += 1) {
+    const pt = points[i]!;
+    if (i > 0) {
+      const prev = points[i - 1]!;
+      if (Math.abs(pt.lonDeg - prev.lonDeg) > 180) {
+        if (current.length >= 4) {
+          segments.push(current);
+        }
+        current = [];
+      }
+    }
+    const [u, v] = geodeticToMap2dUv(pt.latDeg, pt.lonDeg);
+    current.push(u, v);
+  }
+
+  if (current.length >= 4) {
+    segments.push(current);
+  }
+
+  return segments.map((seg) => Float32Array.from(seg));
 }
 
 /**
@@ -115,4 +233,9 @@ export function orbitRegimeToColorHex(regime: OrbitRegime, isAlert: boolean = fa
     case 'HEO':
       return 0xf472b6;
   }
+}
+
+export function orbitRegimeToCssColor(regime: OrbitRegime, isAlert: boolean = false): string {
+  const hex = orbitRegimeToColorHex(regime, isAlert);
+  return `#${hex.toString(16).padStart(6, '0')}`;
 }

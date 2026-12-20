@@ -26,7 +26,7 @@ KesslrOps brings the clarity of an **Air Traffic Control (ATC)** radar console t
 ## Key Features
 
 - **Real CelesTrak Orbital Catalog (1,250 objects):** Offline-ready OMM snapshot (`stations`, `visual`, `cosmos-1408-debris`, deterministic `starlink` sample) automatically refreshed via GitHub Actions (`update-catalog.yml`).
-- **Tactical 3D Earth & 1-Draw-Call Rendering:** Three.js `InstancedMesh` rendering all satellites in a single draw call, dynamic day/night solar terminator, Fresnel atmospheric halo, 3D nominal/secondary orbits, and antimeridian-safe geodetic ground tracks.
+- **Dual Projection (`3D Globe | 2D Ground Track`):** Switch instantly between the Three.js 3D tactical globe (`InstancedMesh` in 1 draw call, dynamic day/night terminator, Fresnel atmospheric halo) and a 2D Equirectangular mission-control map showing 100% of Earth at once with sinusoidal ground tracks, solar terminator, clickable satellites, pulsing TCA markers, and antimeridian-safe trajectories.
 - **3-Stage STCA Conjunction Engine:** Filters out non-overlapping radial bands (Hoots), screens 27-cell 3D spatial hash neighborhoods in ECI, refines exact TCA via golden-section search, and filters docked/co-orbiting pairs (`< 2 km` with relative speed `< 0.05 km/s`).
 - **One-Click Deterministic Conflict Scenario:** Injects a synthetic debris object (`COSMOS-1408 DEB (SIM)`) on a ~0.8 km crossing trajectory with the ISS (`25544`) at `T0 + 45 min` at any UTC date/time.
 - **Real-Time RTN CAM Simulator (RK4 + J2):** Applies impulsive Δv in the Radial-Transverse-Normal frame, numerically integrates the post-burn orbit with Earth's J2 zonal harmonic, renders the dashed emerald post-maneuver trajectory on the globe, and updates miss distance before → after in milliseconds.
@@ -69,7 +69,7 @@ flowchart LR
 | 24h all-on-all STCA screening | **~1.5 s** (`< 2,000 ms` budget across 1,250 objects) |
 | Post-burn RK4 + J2 CAM simulation | **~7 ms** (burn-to-TCA + dashed 3D trajectory) |
 | Satellite cloud rendering | **1 draw call** (`THREE.InstancedMesh`, 60 FPS) |
-| Unit test suite (Vitest) | **27 / 27 passing** across 10 test suites |
+| Unit test suite (Vitest) | **29 / 29 passing** across 10 test suites |
 
 ---
 

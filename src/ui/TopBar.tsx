@@ -5,9 +5,13 @@ import {
   type TimeWarpFactor,
 } from '../state/shellConstants';
 
+export type ViewProjectionMode = '3D' | '2D';
+
 interface TopBarProps {
   activeFilter: OrbitRegimeFilter;
   onFilterChange: (filter: OrbitRegimeFilter) => void;
+  viewMode: ViewProjectionMode;
+  onViewModeChange: (mode: ViewProjectionMode) => void;
   conflictArmed: boolean;
   onConflictScenarioClick: () => void;
   simEpochMs: number;
@@ -18,6 +22,8 @@ interface TopBarProps {
 export function TopBar({
   activeFilter,
   onFilterChange,
+  viewMode,
+  onViewModeChange,
   conflictArmed,
   onConflictScenarioClick,
   simEpochMs,
@@ -101,6 +107,31 @@ export function TopBar({
             );
           })}
         </nav>
+
+        <div
+          role="group"
+          aria-label="Projection mode"
+          className="flex items-center gap-1 rounded-lg border border-slate-700/60 bg-slate-950/60 p-1"
+        >
+          {(['3D', '2D'] as const).map((mode) => {
+            const isActive = viewMode === mode;
+            return (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => onViewModeChange(mode)}
+                aria-pressed={isActive}
+                className={`font-mono-tabular rounded-md px-2.5 py-1 text-xs font-semibold tracking-wider transition ${
+                  isActive
+                    ? 'bg-cyan-400 text-slate-950 shadow-[0_0_12px_rgba(34,211,238,0.45)]'
+                    : 'text-slate-300 hover:bg-slate-800/80 hover:text-slate-100'
+                }`}
+              >
+                {mode}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2 sm:gap-3">
