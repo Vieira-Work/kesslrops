@@ -397,8 +397,10 @@ export class Map2DView {
       this.drawTrackSegments(ctx, this.camSegments, 'rgba(16, 185, 129, 0.95)', 2.0, [6, 4]);
     }
 
-    // Deorbit trajectory and Point Nemo reference marker
-    const deorbitActive = this.deorbitSegments.length > 0 || this.reentryUv !== null;
+    // Deorbit trajectory and Point Nemo reference marker (only when selected object passes current filter)
+    const deorbitActive =
+      this.isSelectedVisible() &&
+      (this.deorbitSegments.length > 0 || this.reentryUv !== null);
     if (deorbitActive) {
       this.drawTrackSegments(ctx, this.deorbitSegments, 'rgba(249, 115, 22, 0.95)', 2.0, [5, 3]);
 
@@ -491,7 +493,7 @@ export class Map2DView {
     }
 
     // Pulsing reentry interface marker
-    if (this.reentryUv) {
+    if (this.reentryUv && this.isSelectedVisible()) {
       const rx = mx + this.reentryUv[0] * mw;
       const ry = my + this.reentryUv[1] * mh;
       const phase = (performance.now() * 0.0014) % 1;

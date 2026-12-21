@@ -7,6 +7,12 @@ export interface AlertCamOverride {
   newSeverity: AstroSeverity;
 }
 
+export interface BreakupSummary {
+  activeCount: number;
+  decayedCount: number;
+  computeMs: number;
+}
+
 interface AlertStripProps {
   alerts: readonly ConjunctionAlert[];
   selectedAlertKey: string | null;
@@ -16,8 +22,13 @@ interface AlertStripProps {
   searchQuery: string;
   prioritySecondaryId?: string;
   camOverride?: AlertCamOverride | null;
+  canSimulateImpact?: boolean;
+  breakupLoading?: boolean;
+  breakupSummary?: BreakupSummary | null;
   onSearchChange: (query: string) => void;
   onSelectAlert: (alert: ConjunctionAlert) => void;
+  onSimulateImpact?: () => void;
+  onClearDebris?: () => void;
 }
 
 type UiSeverity = 'CRITICAL' | 'WARNING' | 'CLEAR';
@@ -74,8 +85,13 @@ export function AlertStrip({
   searchQuery,
   prioritySecondaryId,
   camOverride,
+  canSimulateImpact = false,
+  breakupLoading = false,
+  breakupSummary = null,
   onSearchChange,
   onSelectAlert,
+  onSimulateImpact,
+  onClearDebris,
 }: AlertStripProps) {
   const q = searchQuery.trim().toLowerCase();
   const filtered = [...alerts]
@@ -196,6 +212,45 @@ export function AlertStrip({
           })
         )}
       </div>
+
+      {(canSimulateImpact || breakupSummary !== null) && (
+        <div className="rounded-xl border border-orange-500/30 bg-orange-950/20 p-2.5">
+          {breakupSummary ? (
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-block h-2 w-2 rounded-full bg-orange-400" />
+                  <span className="text-[10px] font-semibold tracking-wider text-orange-300 uppercase">
+                    Breakup Cloud
+                  </span>
+                </div>
+                <p className="font-mono-tabular mt-0.5 text-[11px] text-slate-200">
+                  {breakupSummary.activeCount} active
+                  {breakupSummary.decayedCount > 0
+                    ? ` · ${breakupSummary.decayedCount} decayed`
+                    : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onClearDebris}
+                className="shrink-0 rounded-lg border border-orange-400/40 bg-orange-500/15 px-2.5 py-1 text-[11px] font-semibold text-orange-200 transition hover:bg-orange-500/25"
+              >
+                Clear Debris
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={breakupLoading}
+              onClick={onSimulateImpact}
+              className="w-full rounded-lg border border-orange-500/50 bg-orange-500/20 px-3 py-1.5 text-xs font-semibold tracking-wide text-orange-200 transition hover:bg-orange-500/30 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {breakupLoading ? 'Generating Debris Cloud…' : 'Simulate Impact'}
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="flex items-center justify-between border-t border-slate-800/80 pt-2 text-[11px] text-slate-400">
         <span>STCA 24h · ≤ 25 km</span>

@@ -25,6 +25,8 @@ describe('KesslrOps T1 shell setup', () => {
     expect(html).toContain('KesslrOps');
     expect(html).toContain('CONJUNCTION ALERTS');
     expect(html).toContain('EVASION MANEUVER / Δv');
+    expect(html).toContain('CAM / Δv');
+    expect(html).toContain('Deorbit');
     expect(html).toContain('Conflict Scenario');
     expect(html).toContain('+24h Forecast');
   });

@@ -21,11 +21,13 @@ import {
   type OrbitRegimeFilter,
   type TimeWarpFactor,
 } from './state/shellConstants';
-import { AlertStrip } from './ui/AlertStrip';
+import { AlertStrip, type BreakupSummary } from './ui/AlertStrip';
 import {
   InspectorPanel,
   type BurnTimingOption,
   type CamSimulationSummary,
+  type DeorbitSimulationSummary,
+  type InspectorTab,
 } from './ui/InspectorPanel';
 import { TimelineBar } from './ui/TimelineBar';
 import { TopBar, type ViewProjectionMode } from './ui/TopBar';
@@ -99,6 +101,13 @@ export function App() {
   const [camResult, setCamResult] = useState<CamSimulationSummary | null>(null);
   const [camError, setCamError] = useState<string | null>(null);
 
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('cam');
+  const [breakupLoading, setBreakupLoading] = useState(false);
+  const [breakupSummary, setBreakupSummary] = useState<BreakupSummary | null>(null);
+  const [deorbitLoading, setDeorbitLoading] = useState(false);
+  const [deorbitResult, setDeorbitResult] = useState<DeorbitSimulationSummary | null>(null);
+  const [deorbitError, setDeorbitError] = useState<string | null>(null);
+
   const [webglUnavailable, setWebglUnavailable] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [mobilePanel, setMobilePanel] = useState<'none' | 'alerts' | 'cam'>('none');
@@ -116,6 +125,7 @@ export function App() {
   const timeWarpRef = useRef<TimeWarpFactor>(timeWarp);
   const stcaRunSeqRef = useRef<number>(0);
   const camRunSeqRef = useRef<number>(0);
+  const deorbitRunSeqRef = useRef<number>(0);
   const skipNextCamDebounceRef = useRef<boolean>(false);
 
   isPlayingRef.current = isPlaying;
@@ -238,6 +248,13 @@ export function App() {
           if (!cancelled) {
             globe.updatePositions(res.positions);
             map2d.updatePositions(res.positions);
+            if (res.debrisPositions && res.debrisCount > 0) {
+              globe.updateDebrisPositions(res.debrisPositions, res.debrisCount);
+              map2d.updateDebrisPositions(res.debrisPositions, res.debrisCount);
+            } else {
+              globe.clearDebris();
+              map2d.clearDebris();
+            }
           }
         })
         .catch(() => {
@@ -434,6 +451,20 @@ export function App() {
     };
   }, [selectedAlert]);
 
+  const clearDeorbitState = useCallback(() => {
+    deorbitRunSeqRef.current += 1;
+    setDeorbitLoading(false);
+    setDeorbitResult(null);
+    setDeorbitError(null);
+    sceneRef.current?.clearDeorbitTrajectory();
+    map2dRef.current?.clearDeorbitTrajectory();
+  }, []);
+
+  // Clear deorbit overlay and telemetry whenever the selected satellite changes
+  useEffect(() => {
+    clearDeorbitState();
+  }, [selectedIndex, clearDeorbitState]);
+
   const clearCamState = useCallback((resetInputs: boolean = false) => {
     camRunSeqRef.current += 1;
     setCamActive(false);
@@ -541,6 +572,122 @@ export function App() {
   const handleResetCam = useCallback(() => {
     clearCamState(true);
   }, [clearCamState]);
+
+  const handleSimulateImpact = useCallback(async () => {
+    const client = workerRef.current;
+    const globe = sceneRef.current;
+    if (!client || !globe || !catalogReadyRef.current) {
+      return;
+    }
+
+    const targetId = selectedAlert ? selectedAlert.primaryId : CONFLICT_PRIMARY_ID;
+    const impactEpochMs = selectedAlert ? selectedAlert.tcaMs : simEpochRef.current;
+
+    setBreakupLoading(true);
+    try {
+      const res = await client.simulateBreakup({
+        targetId,
+        impactEpochMs,
+        fragmentCount: 250,
+        relativeSpeedKmS: selectedAlert?.relativeSpeedKmS,
+      });
+
+      setBreakupSummary({
+        activeCount: res.activeCount,
+        decayedCount: res.decayedCount,
+        computeMs: res.computeMs,
+      });
+
+      // Jump just past impact and ensure time-warp is moving so debris expansion is immediately visible
+      const postImpactEpoch = Math.min(
+        baseEpochRef.current + HORIZON_MS,
+        res.impactEpochMs + 120_000,
+      );
+      simEpochRef.current = postImpactEpoch;
+      setSimEpochMs(postImpactEpoch);
+      setIsPlaying(true);
+      setTimeWarp((prev) => (prev < 60 ? 60 : prev));
+
+      const snap = await client.propagateSnapshot(postImpactEpoch);
+      globe.setEpochMs(postImpactEpoch);
+      globe.updatePositions(snap.positions);
+      map2dRef.current?.setEpochMs(postImpactEpoch);
+      map2dRef.current?.updatePositions(snap.positions);
+      if (snap.debrisPositions && snap.debrisCount > 0) {
+        globe.updateDebrisPositions(snap.debrisPositions, snap.debrisCount);
+        map2dRef.current?.updateDebrisPositions(snap.debrisPositions, snap.debrisCount);
+      }
+    } catch {
+      // Ignore if worker disposed or target unavailable
+    } finally {
+      setBreakupLoading(false);
+    }
+  }, [selectedAlert]);
+
+  const handleClearDebris = useCallback(async () => {
+    const client = workerRef.current;
+    setBreakupSummary(null);
+    sceneRef.current?.clearDebris();
+    map2dRef.current?.clearDebris();
+    if (client && catalogReadyRef.current) {
+      try {
+        await client.clearBreakup();
+      } catch {
+        // Ignore if worker disposed
+      }
+    }
+  }, []);
+
+  const handleCalculateDeorbit = useCallback(async () => {
+    const client = workerRef.current;
+    const globe = sceneRef.current;
+    if (!client || !globe || !catalogReadyRef.current || !selectedObject) {
+      return;
+    }
+
+    const seq = deorbitRunSeqRef.current + 1;
+    deorbitRunSeqRef.current = seq;
+    setDeorbitLoading(true);
+    setDeorbitError(null);
+
+    try {
+      const res = await client.simulateDeorbit({
+        targetId: String(selectedObject.noradId),
+        burnEpochMs: simEpochRef.current,
+      });
+      if (deorbitRunSeqRef.current !== seq) {
+        return;
+      }
+
+      setDeorbitResult({
+        dvRetrogradeMps: res.dvRetrogradeMps,
+        targetPerigeeAltKm: res.targetPerigeeAltKm,
+        timeToReentrySec: res.timeToReentrySec,
+        reentryEpochMs: res.reentryEpochMs,
+        reentryLatDeg: res.reentryLatDeg,
+        reentryLonDeg: res.reentryLonDeg,
+        reentryAltKm: res.reentryAltKm,
+        distanceToPointNemoKm: res.distanceToPointNemoKm,
+        reentered: res.reentered,
+        warning: res.warning,
+        computeMs: res.computeMs,
+      });
+      globe.setDeorbitTrajectory(res.trajectoryScene, res.reentryScenePosition);
+      map2dRef.current?.setDeorbitTrajectory(res.trajectoryScene, res.reentryScenePosition);
+    } catch (error) {
+      if (deorbitRunSeqRef.current === seq) {
+        setDeorbitError(
+          error instanceof Error ? error.message : 'Deorbit simulation failed',
+        );
+        globe.clearDeorbitTrajectory();
+        map2dRef.current?.clearDeorbitTrajectory();
+      }
+    } finally {
+      if (deorbitRunSeqRef.current === seq) {
+        setDeorbitLoading(false);
+      }
+    }
+  }, [selectedObject]);
 
   const handleProgressChange = useCallback((hours: number) => {
     const clamped = Math.min(HORIZON_HOURS, Math.max(0, hours));
@@ -761,8 +908,13 @@ export function App() {
                     }
                   : null
               }
+              canSimulateImpact={selectedAlert !== null || conflictArmed}
+              breakupLoading={breakupLoading}
+              breakupSummary={breakupSummary}
               onSearchChange={setSearchQuery}
               onSelectAlert={handleSelectAlert}
+              onSimulateImpact={() => void handleSimulateImpact()}
+              onClearDebris={() => void handleClearDebris()}
             />
           </div>
 
@@ -772,6 +924,8 @@ export function App() {
             } lg:flex lg:max-h-full lg:w-auto lg:overflow-y-auto`}
           >
             <InspectorPanel
+              activeTab={inspectorTab}
+              onTabChange={setInspectorTab}
               selectedAlert={selectedAlert}
               selectedObject={selectedObject}
               dvRtnMps={dvRtnMps}
@@ -780,10 +934,15 @@ export function App() {
               camLoading={camLoading}
               camResult={camResult}
               camError={camError}
+              deorbitLoading={deorbitLoading}
+              deorbitResult={deorbitResult}
+              deorbitError={deorbitError}
               onChangeDv={setDvRtnMps}
               onChangeBurnTiming={setBurnTiming}
               onSimulateCam={handleSimulateCam}
               onResetCam={handleResetCam}
+              onCalculateDeorbit={() => void handleCalculateDeorbit()}
+              onClearDeorbit={clearDeorbitState}
             />
           </div>
         </div>

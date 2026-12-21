@@ -30,6 +30,8 @@ KesslrOps brings the clarity of an **Air Traffic Control (ATC)** radar console t
 - **3-Stage STCA Conjunction Engine:** Filters out non-overlapping radial bands (Hoots), screens 27-cell 3D spatial hash neighborhoods in ECI, refines exact TCA via golden-section search, and filters docked/co-orbiting pairs (`< 2 km` with relative speed `< 0.05 km/s`).
 - **One-Click Deterministic Conflict Scenario:** Injects a synthetic debris object (`COSMOS-1408 DEB (SIM)`) on a ~0.8 km crossing trajectory with the ISS (`25544`) at `T0 + 45 min` at any UTC date/time.
 - **Real-Time RTN CAM Simulator (RK4 + J2):** Applies impulsive Δv in the Radial-Transverse-Normal frame, numerically integrates the post-burn orbit with Earth's J2 zonal harmonic, renders the dashed emerald post-maneuver trajectory on the globe, and updates miss distance before → after in milliseconds.
+- **Kessler Breakup Debris Cloud:** One-click **Simulate Impact** generates a deterministic 250-fragment orbital debris cloud (NASA Standard Breakup Model–inspired log-normal Δv dispersion + isotropic 3D ejection), propagated analytically via Kepler + J2 secular drift in `< 1 ms/frame` and rendered in both 3D (`InstancedMesh`) and 2D.
+- **Deorbit Burn & Point Nemo Reentry:** Computes the impulsive retrograde Δv (vis-viva transfer) to lower perigee to 60 km, integrates the descent via RK4 + J2 to the 100 km Kármán interface, plots the descending trajectory + pulsing reentry marker + **Point Nemo** (`48.9°S, 123.4°W`) reference in 3D and 2D, and reports surface distance to Point Nemo via Haversine.
 - **Time-Warp & 24h Forecast Scrubber:** Smooth `1x / 10x / 60x / 600x` simulation clock, play/pause, and interactive 24-hour timeline with TCA alert ticks.
 
 ---
@@ -42,7 +44,7 @@ All heavy astrodynamics (SGP4 propagation, 3-stage STCA screening, and RK4+J2 CA
 flowchart LR
   subgraph Main["Main Thread (React + Three.js HUD)"]
     UI["ATC HUD\n(TopBar · AlertStrip · InspectorPanel · TimelineBar)"]
-    Scene["GlobeScene\n(Earth Shader · InstancedMesh · OrbitLines)"]
+    Scene["GlobeScene & Map2DView\n(Earth Shader · InstancedMesh · DebrisCloud · OrbitLines)"]
     Client["OrbitWorkerClient\n(Typed RPC)"]
     UI <--> Client
     Scene <--> Client
@@ -52,11 +54,12 @@ flowchart LR
     SGP4["src/astro/sgp4.ts\n(satellite.js v7.2)"]
     STCA["src/astro/conjunction.ts\n(Apogee/Perigee → 3D Hash → Golden-Section)"]
     CAM["src/astro/rtn.ts + rk4J2.ts\n(RTN Δv → RK4 + J2 Integrator)"]
+    V11["src/astro/breakup.ts + deorbit.ts\n(Kepler+J2 Debris · Vis-Viva Deorbit)"]
   end
 
   Snapshot["public/data/gp-snapshot.json\n(CelesTrak OMM · 1,250 objects)"] --> Main
-  Client -- "INIT_CATALOG / PROPAGATE / RUN_STCA / SIMULATE_CAM" --> Worker
-  Worker -- "Transferable Float32Array (positions, orbits, CAM)" --> Client
+  Client -- "INIT_CATALOG / PROPAGATE / STCA / CAM / BREAKUP / DEORBIT" --> Worker
+  Worker -- "Transferable Float32Array (positions, debris, orbits, CAM, deorbit)" --> Client
 ```
 
 ---
@@ -67,9 +70,11 @@ flowchart LR
 | --- | --- |
 | Tracked real catalog objects | **1,250** (ISS `25544` + curated CelesTrak groups) |
 | 24h all-on-all STCA screening | **~1.5 s** (`< 2,000 ms` budget across 1,250 objects) |
-| Post-burn RK4 + J2 CAM simulation | **~7 ms** (burn-to-TCA + dashed 3D trajectory) |
+| Post-burn RK4 + J2 CAM simulation | **~7 ms** (burn-to-TCA + dashed 3D/2D trajectory) |
+| Kessler breakup cloud (250–300 fragments) | **< 1 ms/frame** (Kepler + J2 secular, 1 `InstancedMesh` draw call) |
+| Deorbit burn & 100 km reentry trace | **~3 ms** (vis-viva + RK4+J2 descent + Point Nemo Haversine) |
 | Satellite cloud rendering | **1 draw call** (`THREE.InstancedMesh`, 60 FPS) |
-| Unit test suite (Vitest) | **30 / 30 passing** across 10 test suites |
+| Unit test suite (Vitest) | **38 / 38 passing** across 12 test suites |
 
 ---
 
