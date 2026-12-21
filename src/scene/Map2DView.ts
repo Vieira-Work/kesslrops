@@ -1,9 +1,11 @@
+import { POINT_NEMO } from '../astro/deorbit';
 import type { Vec3 } from '../astro/sgp4';
 import type { OrbitRegimeFilter } from '../state/shellConstants';
 import type { GroundTrackPoint } from '../workers/protocol';
 import type { SatelliteCloudItemMeta } from './SatelliteCloud';
 import {
   computeSunDirectionScene,
+  geodeticToMap2dUv,
   geodeticToSceneSurface,
   orbitRegimeToCssColor,
   sceneToMap2dUv,
@@ -60,7 +62,15 @@ export class Map2DView {
   private nominalSegments: Float32Array[] = [];
   private secondarySegments: Float32Array[] = [];
   private camSegments: Float32Array[] = [];
+  private deorbitSegments: Float32Array[] = [];
   private tcaUv: [number, number] | null = null;
+  private reentryUv: [number, number] | null = null;
+  private readonly pointNemoUv: [number, number] = geodeticToMap2dUv(
+    POINT_NEMO.latDeg,
+    POINT_NEMO.lonDeg,
+  );
+  private debrisPositions: Float32Array | null = null;
+  private debrisCount = 0;
 
   private pointerDownPos: { x: number; y: number } | null = null;
 
@@ -387,6 +397,31 @@ export class Map2DView {
       this.drawTrackSegments(ctx, this.camSegments, 'rgba(16, 185, 129, 0.95)', 2.0, [6, 4]);
     }
 
+    // Deorbit trajectory and Point Nemo reference marker
+    const deorbitActive = this.deorbitSegments.length > 0 || this.reentryUv !== null;
+    if (deorbitActive) {
+      this.drawTrackSegments(ctx, this.deorbitSegments, 'rgba(249, 115, 22, 0.95)', 2.0, [5, 3]);
+
+      const nx = mx + this.pointNemoUv[0] * mw;
+      const ny = my + this.pointNemoUv[1] * mh;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.75)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(nx, ny, 5.5, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(nx, ny, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(125, 211, 252, 0.85)';
+      ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillText('POINT NEMO', nx + 8, ny + 3);
+      ctx.restore();
+    }
+
     // Satellites from Transferable Float32Array
     if (this.latestPositions) {
       const pos = this.latestPositions;
@@ -434,6 +469,43 @@ export class Map2DView {
         ctx.arc(sx, sy, 8.5, 0, Math.PI * 2);
         ctx.stroke();
       }
+    }
+
+    // Breakup debris fragments from Transferable Float32Array
+    if (this.debrisPositions && this.debrisCount > 0) {
+      const dPos = this.debrisPositions;
+      const dLimit = Math.min(this.debrisCount, Math.floor(dPos.length / 3));
+      ctx.fillStyle = 'rgba(251, 146, 60, 0.9)';
+      for (let i = 0; i < dLimit; i += 1) {
+        const dx = dPos[i * 3]!;
+        const dy = dPos[i * 3 + 1]!;
+        const dz = dPos[i * 3 + 2]!;
+        if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) {
+          continue;
+        }
+        const [u, v] = sceneToMap2dUv([dx, dy, dz]);
+        ctx.beginPath();
+        ctx.arc(mx + u * mw, my + v * mh, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Pulsing reentry interface marker
+    if (this.reentryUv) {
+      const rx = mx + this.reentryUv[0] * mw;
+      const ry = my + this.reentryUv[1] * mh;
+      const phase = (performance.now() * 0.0014) % 1;
+
+      ctx.strokeStyle = `rgba(251, 146, 60, ${(1 - phase) * 0.9})`;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(rx, ry, 5 + phase * 11, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#f97316';
+      ctx.beginPath();
+      ctx.arc(rx, ry, 3.8, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     // Pulsing TCA marker
@@ -492,6 +564,20 @@ export class Map2DView {
     this.latestPositions = positions;
   }
 
+  public updateDebrisPositions(positions: Float32Array | null, count: number): void {
+    if (!positions || count <= 0) {
+      this.clearDebris();
+      return;
+    }
+    this.debrisPositions = positions;
+    this.debrisCount = count;
+  }
+
+  public clearDebris(): void {
+    this.debrisPositions = null;
+    this.debrisCount = 0;
+  }
+
   public setOrbitFilter(filter: OrbitRegimeFilter, searchQuery: string = ''): void {
     this.activeFilter = filter;
     this.searchQuery = searchQuery.trim().toLowerCase();
@@ -523,10 +609,30 @@ export class Map2DView {
     this.camSegments = trajectoryScene ? segmentSceneTrack2D(trajectoryScene) : [];
   }
 
+  public setDeorbitTrajectory(
+    trajectoryScene: Float32Array | null,
+    reentryScenePosition: [number, number, number] | null,
+  ): void {
+    this.deorbitSegments = trajectoryScene ? segmentSceneTrack2D(trajectoryScene) : [];
+    this.reentryUv =
+      reentryScenePosition &&
+      Number.isFinite(reentryScenePosition[0]) &&
+      Number.isFinite(reentryScenePosition[1]) &&
+      Number.isFinite(reentryScenePosition[2])
+        ? sceneToMap2dUv(reentryScenePosition)
+        : null;
+  }
+
+  public clearDeorbitTrajectory(): void {
+    this.deorbitSegments = [];
+    this.reentryUv = null;
+  }
+
   public clearOrbitPath(): void {
     this.nominalSegments = [];
     this.secondarySegments = [];
     this.camSegments = [];
+    this.clearDeorbitTrajectory();
     this.tcaUv = null;
   }
 

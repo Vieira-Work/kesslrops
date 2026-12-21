@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { Vec3 } from '../astro/sgp4';
 import type { OrbitRegimeFilter } from '../state/shellConstants';
 import type { GroundTrackPoint } from '../workers/protocol';
+import { DebrisCloud } from './DebrisCloud';
 import { OrbitLines } from './OrbitLines';
 import { SatelliteCloud, type SatelliteCloudItemMeta } from './SatelliteCloud';
 import { computeSunDirectionScene } from './sceneMath';
@@ -110,6 +111,7 @@ export class GlobeScene {
   private eqRingMaterial: THREE.LineBasicMaterial;
 
   private satelliteCloud: SatelliteCloud;
+  private debrisCloud: DebrisCloud;
   private orbitLines: OrbitLines;
 
   private pointerDownPos: { x: number; y: number } | null = null;
@@ -203,8 +205,10 @@ export class GlobeScene {
     this.scene.add(new THREE.Points(this.starGeometry, this.starMaterial));
 
     this.satelliteCloud = new SatelliteCloud();
+    this.debrisCloud = new DebrisCloud();
     this.orbitLines = new OrbitLines();
     this.scene.add(this.satelliteCloud.group);
+    this.scene.add(this.debrisCloud.group);
     this.scene.add(this.orbitLines.group);
 
     // Initialize WebGL renderer with graceful fallback
@@ -342,6 +346,14 @@ export class GlobeScene {
     this.satelliteCloud.updatePositions(positions);
   }
 
+  public updateDebrisPositions(positions: Float32Array | null, count: number): void {
+    this.debrisCloud.updatePositions(positions, count);
+  }
+
+  public clearDebris(): void {
+    this.debrisCloud.clear();
+  }
+
   public setOrbitFilter(filter: OrbitRegimeFilter, searchQuery: string = ''): void {
     this.satelliteCloud.setFilter(filter, searchQuery);
     this.orbitLines.group.visible = this.satelliteCloud.isSelectedVisible();
@@ -376,6 +388,17 @@ export class GlobeScene {
     this.orbitLines.setCamTrajectory(trajectoryScene, tcaPositionScene);
   }
 
+  public setDeorbitTrajectory(
+    trajectoryScene: Float32Array | null,
+    reentryScenePosition: [number, number, number] | null,
+  ): void {
+    this.orbitLines.setDeorbitTrajectory(trajectoryScene, reentryScenePosition);
+  }
+
+  public clearDeorbitTrajectory(): void {
+    this.orbitLines.clearDeorbitTrajectory();
+  }
+
   public clearOrbitPath(): void {
     this.orbitLines.clearAll();
   }
@@ -402,6 +425,7 @@ export class GlobeScene {
     this.controls = null;
 
     this.satelliteCloud.dispose();
+    this.debrisCloud.dispose();
     this.orbitLines.dispose();
 
     this.earthGeometry.dispose();
