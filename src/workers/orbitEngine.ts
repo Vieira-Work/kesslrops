@@ -1,5 +1,10 @@
 import type { SatRec } from 'satellite.js';
 import {
+  generateBreakupCloud,
+  propagateBreakupCloud,
+  type BreakupCloud,
+} from '../astro/breakup';
+import {
   evaluateTrajectoryConjunction,
   screenConjunctions,
   type ConjunctionObject,
@@ -8,6 +13,7 @@ import {
   computeGmst,
   eciToGeodeticCoords,
 } from '../astro/coordinates';
+import { simulateDeorbitBurn } from '../astro/deorbit';
 import {
   propagateRk4J2,
   propagateRk4J2ToEpoch,
@@ -120,11 +126,28 @@ function propagateSynthetic(entry: SyntheticEntry, epochMs: number): EciState | 
   return propagateRk4J2ToEpoch(entry.stateAtReference, entry.referenceEpochMs, epochMs, 30);
 }
 
+function eciToSceneTuple(
+  px: number,
+  py: number,
+  pz: number,
+  cosGmst: number,
+  sinGmst: number,
+): [number, number, number] {
+  const ecfX = px * cosGmst + py * sinGmst;
+  const ecfY = -px * sinGmst + py * cosGmst;
+  return [
+    ecfX / EARTH_RADIUS_KM,
+    pz / EARTH_RADIUS_KM,
+    -ecfY / EARTH_RADIUS_KM,
+  ];
+}
+
 export class OrbitEngine {
   private catalog: CatalogEntry[] = [];
   private synthetics: SyntheticEntry[] = [];
   private catalogById = new Map<string, CatalogEntry>();
   private syntheticById = new Map<string, SyntheticEntry>();
+  private breakupCloud: BreakupCloud | null = null;
 
   public handleRequest(request: WorkerRequest): EngineDispatchResult {
     try {
@@ -141,6 +164,12 @@ export class OrbitEngine {
           return this.simulateCam(request);
         case 'GET_ORBIT_PATH':
           return this.getOrbitPath(request);
+        case 'SIMULATE_BREAKUP':
+          return this.simulateBreakup(request);
+        case 'CLEAR_BREAKUP':
+          return this.clearBreakup(request.requestId);
+        case 'SIMULATE_DEORBIT':
+          return this.simulateDeorbit(request);
       }
     } catch (error) {
       return {
@@ -162,6 +191,7 @@ export class OrbitEngine {
     const tStart = nowMs();
     this.catalog = [];
     this.catalogById.clear();
+    this.breakupCloud = null;
 
     for (const omm of objects) {
       const id = String(omm.NORAD_CAT_ID);
@@ -276,6 +306,16 @@ export class OrbitEngine {
       cursor += 3;
     }
 
+    const transferables: Transferable[] = [positions.buffer];
+    let debrisPositions: Float32Array | undefined;
+    let debrisCount = 0;
+
+    if (this.breakupCloud !== null) {
+      debrisPositions = propagateBreakupCloud(this.breakupCloud, epochMs);
+      debrisCount = this.breakupCloud.fragmentCount;
+      transferables.push(debrisPositions.buffer);
+    }
+
     return {
       response: {
         type: 'POSITIONS_BUFFER',
@@ -283,9 +323,11 @@ export class OrbitEngine {
         epochMs,
         positions,
         count: totalCount,
+        debrisPositions,
+        debrisCount,
         computeMs: nowMs() - tStart,
       },
-      transferables: [positions.buffer],
+      transferables,
     };
   }
 
@@ -489,6 +531,130 @@ export class OrbitEngine {
         computeMs: nowMs() - tStart,
       },
       transferables: [orbitScene.buffer],
+    };
+  }
+
+  private simulateBreakup(
+    request: Extract<WorkerRequest, { type: 'SIMULATE_BREAKUP' }>,
+  ): EngineDispatchResult {
+    const tStart = nowMs();
+    const impactState = this.propagateObjectById(request.targetId, request.impactEpochMs);
+    if (!impactState) {
+      throw new Error(`Target object "${request.targetId}" unavailable at impact epoch`);
+    }
+
+    const cloud = generateBreakupCloud(impactState, request.impactEpochMs, {
+      fragmentCount: request.fragmentCount,
+      seed: request.seed,
+      relativeSpeedKmS: request.relativeSpeedKmS,
+    });
+    this.breakupCloud = cloud;
+
+    const gmst = computeGmst(request.impactEpochMs);
+    const impactScenePosition = eciToSceneTuple(
+      impactState.positionKm[0],
+      impactState.positionKm[1],
+      impactState.positionKm[2],
+      Math.cos(gmst),
+      Math.sin(gmst),
+    );
+
+    const decayedCount = cloud.decayedImmediateCount;
+    const activeCount = cloud.fragmentCount - decayedCount;
+
+    return {
+      response: {
+        type: 'BREAKUP_RESULT',
+        requestId: request.requestId,
+        activeCount,
+        decayedCount,
+        impactEpochMs: cloud.impactEpochMs,
+        impactScenePosition,
+        computeMs: nowMs() - tStart,
+      },
+      transferables: [],
+    };
+  }
+
+  private clearBreakup(requestId: number): EngineDispatchResult {
+    this.breakupCloud = null;
+    return {
+      response: {
+        type: 'BREAKUP_CLEARED',
+        requestId,
+      },
+      transferables: [],
+    };
+  }
+
+  private simulateDeorbit(
+    request: Extract<WorkerRequest, { type: 'SIMULATE_DEORBIT' }>,
+  ): EngineDispatchResult {
+    const tStart = nowMs();
+    const initialState = this.propagateObjectById(request.targetId, request.burnEpochMs);
+    if (!initialState) {
+      throw new Error(`Target object "${request.targetId}" unavailable at burn epoch`);
+    }
+
+    const sim = simulateDeorbitBurn(initialState, request.burnEpochMs, {
+      targetPerigeeAltKm: request.targetPerigeeAltKm,
+    });
+
+    const sampleCount = sim.trajectorySamples.length;
+    const trajectoryScene = new Float32Array(sampleCount * 3);
+    const groundTrack: Array<{ latDeg: number; lonDeg: number }> = [];
+
+    for (let i = 0; i < sampleCount; i += 1) {
+      const sample = sim.trajectorySamples[i]!;
+      const gmst = computeGmst(sample.epochMs);
+      writeEciAsSceneEcef(
+        trajectoryScene,
+        i * 3,
+        sample.state.positionKm[0],
+        sample.state.positionKm[1],
+        sample.state.positionKm[2],
+        Math.cos(gmst),
+        Math.sin(gmst),
+      );
+
+      const geo = eciToGeodeticCoords(sample.state.positionKm, sample.epochMs);
+      groundTrack.push({
+        latDeg: geo.latDeg,
+        lonDeg: geo.lonDeg,
+      });
+    }
+
+    let reentryScenePosition: [number, number, number] | null = null;
+    if (sim.reentered && sampleCount > 0) {
+      const lastOffset = (sampleCount - 1) * 3;
+      reentryScenePosition = [
+        trajectoryScene[lastOffset]!,
+        trajectoryScene[lastOffset + 1]!,
+        trajectoryScene[lastOffset + 2]!,
+      ];
+    }
+
+    return {
+      response: {
+        type: 'DEORBIT_RESULT',
+        requestId: request.requestId,
+        targetId: request.targetId,
+        dvRetrogradeMps: sim.dvRetrogradeMps,
+        targetPerigeeAltKm: sim.targetPerigeeAltKm,
+        timeToReentrySec: sim.timeToReentrySec,
+        reentryEpochMs: sim.reentryEpochMs,
+        reentryLatDeg: sim.reentryLatDeg,
+        reentryLonDeg: sim.reentryLonDeg,
+        reentryAltKm: sim.reentryAltKm,
+        reentryScenePosition,
+        distanceToPointNemoKm: sim.distanceToPointNemoKm,
+        reentered: sim.reentered,
+        warning: sim.warning,
+        trajectoryScene,
+        groundTrack,
+        computeMs: nowMs() - tStart,
+      },
+      transferables: [trajectoryScene.buffer],
     };
   }
 }

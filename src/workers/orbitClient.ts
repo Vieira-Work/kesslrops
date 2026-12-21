@@ -123,6 +123,28 @@ export class OrbitWorkerClient {
     return this.send({ type: 'GET_ORBIT_PATH', ...params });
   }
 
+  public simulateBreakup(params: {
+    targetId: string;
+    impactEpochMs: number;
+    fragmentCount?: number;
+    seed?: number;
+    relativeSpeedKmS?: number;
+  }): Promise<Extract<WorkerResponse, { type: 'BREAKUP_RESULT' }>> {
+    return this.send({ type: 'SIMULATE_BREAKUP', ...params });
+  }
+
+  public clearBreakup(): Promise<Extract<WorkerResponse, { type: 'BREAKUP_CLEARED' }>> {
+    return this.send({ type: 'CLEAR_BREAKUP' });
+  }
+
+  public simulateDeorbit(params: {
+    targetId: string;
+    burnEpochMs: number;
+    targetPerigeeAltKm?: number;
+  }): Promise<Extract<WorkerResponse, { type: 'DEORBIT_RESULT' }>> {
+    return this.send({ type: 'SIMULATE_DEORBIT', ...params });
+  }
+
   public dispose(): void {
     if (this.disposed) {
       return;

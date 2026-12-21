@@ -68,6 +68,26 @@ export type WorkerRequest =
       epochMs: number;
       durationMinutes?: number;
       stepSeconds?: number;
+    }
+  | {
+      type: 'SIMULATE_BREAKUP';
+      requestId: number;
+      targetId: string;
+      impactEpochMs: number;
+      fragmentCount?: number;
+      seed?: number;
+      relativeSpeedKmS?: number;
+    }
+  | {
+      type: 'CLEAR_BREAKUP';
+      requestId: number;
+    }
+  | {
+      type: 'SIMULATE_DEORBIT';
+      requestId: number;
+      targetId: string;
+      burnEpochMs: number;
+      targetPerigeeAltKm?: number;
     };
 
 export type WorkerResponse =
@@ -85,6 +105,8 @@ export type WorkerResponse =
       epochMs: number;
       positions: Float32Array;
       count: number;
+      debrisPositions?: Float32Array;
+      debrisCount: number;
       computeMs: number;
     }
   | {
@@ -115,6 +137,38 @@ export type WorkerResponse =
       objectId: string;
       orbitScene: Float32Array;
       groundTrack: GroundTrackPoint[];
+      computeMs: number;
+    }
+  | {
+      type: 'BREAKUP_RESULT';
+      requestId: number;
+      activeCount: number;
+      decayedCount: number;
+      impactEpochMs: number;
+      impactScenePosition: [number, number, number];
+      computeMs: number;
+    }
+  | {
+      type: 'BREAKUP_CLEARED';
+      requestId: number;
+    }
+  | {
+      type: 'DEORBIT_RESULT';
+      requestId: number;
+      targetId: string;
+      dvRetrogradeMps: number;
+      targetPerigeeAltKm: number;
+      timeToReentrySec: number;
+      reentryEpochMs: number;
+      reentryLatDeg: number;
+      reentryLonDeg: number;
+      reentryAltKm: number;
+      reentryScenePosition: [number, number, number] | null;
+      distanceToPointNemoKm: number;
+      reentered: boolean;
+      warning?: string;
+      trajectoryScene: Float32Array;
+      groundTrack: Array<{ latDeg: number; lonDeg: number }>;
       computeMs: number;
     }
   | {

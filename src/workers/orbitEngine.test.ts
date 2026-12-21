@@ -203,4 +203,139 @@ describe('OrbitEngine (Worker core)', () => {
       expect(pt.altKm).toBeLessThan(460);
     }
   });
+
+  it('simulates breakup on ISS, propagates debris pre/post impact via Transferable buffer, and clears cleanly', async () => {
+    const snapshot = await loadRealSnapshot();
+    const issEntry = snapshot.objects.find((o) => o.noradId === 25544)!;
+    const engine = new OrbitEngine();
+    engine.handleRequest({
+      type: 'INIT_CATALOG',
+      requestId: 1,
+      objects: [issEntry.omm],
+    });
+
+    const impactEpochMs = Date.parse(snapshot.fetchedAt) + 45 * 60 * 1000;
+    const breakup = engine.handleRequest({
+      type: 'SIMULATE_BREAKUP',
+      requestId: 2,
+      targetId: '25544',
+      impactEpochMs,
+      fragmentCount: 250,
+      seed: 42,
+    });
+
+    expect(breakup.response.type).toBe('BREAKUP_RESULT');
+    if (breakup.response.type !== 'BREAKUP_RESULT') {
+      return;
+    }
+    expect(breakup.response.activeCount).toBeGreaterThan(200);
+    expect(breakup.response.activeCount + breakup.response.decayedCount).toBe(250);
+    expect(breakup.response.impactEpochMs).toBe(impactEpochMs);
+    expect(breakup.response.impactScenePosition.every((v) => Number.isFinite(v))).toBe(true);
+
+    // Pre-impact snapshot: debrisPositions exists (Transferable) but all coords are NaN
+    const preSnap = engine.handleRequest({
+      type: 'PROPAGATE_SNAPSHOT',
+      requestId: 3,
+      epochMs: impactEpochMs - 60_000,
+    });
+    expect(preSnap.response.type).toBe('POSITIONS_BUFFER');
+    if (preSnap.response.type !== 'POSITIONS_BUFFER') {
+      return;
+    }
+    expect(preSnap.response.debrisCount).toBe(250);
+    expect(preSnap.response.debrisPositions).toBeInstanceOf(Float32Array);
+    expect(preSnap.transferables).toContain(preSnap.response.debrisPositions!.buffer);
+    for (let i = 0; i < preSnap.response.debrisPositions!.length; i += 1) {
+      expect(Number.isNaN(preSnap.response.debrisPositions![i])).toBe(true);
+    }
+
+    // Post-impact snapshot: fresh buffer with finite active debris positions
+    const postSnap = engine.handleRequest({
+      type: 'PROPAGATE_SNAPSHOT',
+      requestId: 4,
+      epochMs: impactEpochMs + 30 * 60 * 1000,
+    });
+    expect(postSnap.response.type).toBe('POSITIONS_BUFFER');
+    if (postSnap.response.type !== 'POSITIONS_BUFFER') {
+      return;
+    }
+    expect(postSnap.response.debrisCount).toBe(250);
+    expect(postSnap.response.debrisPositions).toBeInstanceOf(Float32Array);
+    expect(postSnap.response.debrisPositions!.buffer).not.toBe(
+      preSnap.response.debrisPositions!.buffer,
+    );
+    expect(postSnap.transferables).toContain(postSnap.response.debrisPositions!.buffer);
+    expect(postSnap.response.computeMs).toBeLessThan(15);
+
+    let finiteFragments = 0;
+    const debrisBuf = postSnap.response.debrisPositions!;
+    for (let i = 0; i < 250; i += 1) {
+      if (
+        Number.isFinite(debrisBuf[i * 3]) &&
+        Number.isFinite(debrisBuf[i * 3 + 1]) &&
+        Number.isFinite(debrisBuf[i * 3 + 2])
+      ) {
+        finiteFragments += 1;
+      }
+    }
+    expect(finiteFragments).toBe(breakup.response.activeCount);
+
+    // Clear breakup -> subsequent snapshots return debrisCount === 0
+    const cleared = engine.handleRequest({
+      type: 'CLEAR_BREAKUP',
+      requestId: 5,
+    });
+    expect(cleared.response.type).toBe('BREAKUP_CLEARED');
+
+    const afterClear = engine.handleRequest({
+      type: 'PROPAGATE_SNAPSHOT',
+      requestId: 6,
+      epochMs: impactEpochMs + 35 * 60 * 1000,
+    });
+    expect(afterClear.response.type).toBe('POSITIONS_BUFFER');
+    if (afterClear.response.type !== 'POSITIONS_BUFFER') {
+      return;
+    }
+    expect(afterClear.response.debrisCount).toBe(0);
+    expect(afterClear.response.debrisPositions).toBeUndefined();
+  });
+
+  it('simulates deorbit burn for ISS returning Transferable trajectoryScene, groundTrack, and Point Nemo distance', async () => {
+    const snapshot = await loadRealSnapshot();
+    const issEntry = snapshot.objects.find((o) => o.noradId === 25544)!;
+    const engine = new OrbitEngine();
+    engine.handleRequest({
+      type: 'INIT_CATALOG',
+      requestId: 1,
+      objects: [issEntry.omm],
+    });
+
+    const burnEpochMs = Date.parse(snapshot.fetchedAt);
+    const deorbit = engine.handleRequest({
+      type: 'SIMULATE_DEORBIT',
+      requestId: 2,
+      targetId: '25544',
+      burnEpochMs,
+    });
+
+    expect(deorbit.response.type).toBe('DEORBIT_RESULT');
+    if (deorbit.response.type !== 'DEORBIT_RESULT') {
+      return;
+    }
+    expect(deorbit.response.reentered).toBe(true);
+    expect(deorbit.response.dvRetrogradeMps).toBeGreaterThan(80);
+    expect(deorbit.response.dvRetrogradeMps).toBeLessThan(150);
+    expect(deorbit.response.timeToReentrySec).toBeGreaterThan(600);
+    expect(deorbit.response.timeToReentrySec).toBeLessThan(5400);
+    expect(deorbit.response.reentryAltKm).toBeLessThanOrEqual(100.5);
+    expect(deorbit.response.trajectoryScene).toBeInstanceOf(Float32Array);
+    expect(deorbit.response.trajectoryScene.length).toBeGreaterThan(30);
+    expect(deorbit.transferables).toContain(deorbit.response.trajectoryScene.buffer);
+    expect(deorbit.response.groundTrack.length).toBe(deorbit.response.trajectoryScene.length / 3);
+    expect(deorbit.response.reentryScenePosition).not.toBeNull();
+    expect(deorbit.response.reentryScenePosition!.every((v) => Number.isFinite(v))).toBe(true);
+    expect(deorbit.response.distanceToPointNemoKm).toBeGreaterThanOrEqual(0);
+    expect(deorbit.response.distanceToPointNemoKm).toBeLessThan(20_500);
+  });
 });
